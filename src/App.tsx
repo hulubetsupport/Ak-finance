@@ -42,6 +42,7 @@ import {
   Info,
   CloudUpload,
   RefreshCw,
+  Zap,
 } from 'lucide-react';
 import { retryNow, startKeepAliveService } from './utils/nativeBridge.ts';
 
@@ -78,6 +79,7 @@ export default function App() {
   const [showAboutModal, setShowAboutModal] = useState(false);
   const [syncNotice, setSyncNotice] = useState<string | null>(null);
   const [refreshingServerStatus, setRefreshingServerStatus] = useState(false);
+  const [wakingServer, setWakingServer] = useState(false);
 
   const [timeRange, setTimeRange] = useState<TimeRange>(() => {
     try {
@@ -334,6 +336,35 @@ export default function App() {
       setSyncNotice(res.error);
       setTimeout(() => setSyncNotice(null), 4000);
     }
+    return res;
+  };
+
+  const handleWakeAndRetryServer = async (options?: { paymentId?: string; v2OrRef?: string }) => {
+    setWakingServer(true);
+    try {
+      const res = await db.wakeAndRetryServerFT(options);
+      setSyncNotice(res.message);
+      setTimeout(() => setSyncNotice(null), 4500);
+      await loadData();
+      return res;
+    } finally {
+      setWakingServer(false);
+    }
+  };
+
+  const handleBindManualFt = async (params: {
+    paymentId?: string;
+    v2Code?: string;
+    ftInput: string;
+    adminToken?: string;
+    saveAdminToken?: boolean;
+  }) => {
+    const res = await db.bindManualCbeFtToServer(params);
+    if (res.message) {
+      setSyncNotice(res.message);
+      setTimeout(() => setSyncNotice(null), 4500);
+    }
+    await loadData();
     return res;
   };
 
@@ -643,6 +674,18 @@ export default function App() {
                         <span>Sync Local ({localUnsyncedCount})</span>
                       </button>
                     )}
+                    {serverUrlConfigured && (
+                      <button
+                        type="button"
+                        disabled={wakingServer || refreshingServerStatus}
+                        onClick={() => handleWakeAndRetryServer()}
+                        className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
+                        title="Wake HuluBet server and trigger CBE FT retry"
+                      >
+                        <Zap size={12} className={wakingServer ? 'animate-pulse' : ''} />
+                        <span>{wakingServer ? 'Waking...' : 'Wake Server'}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={refreshingServerStatus}
@@ -656,14 +699,18 @@ export default function App() {
                 </div>
 
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
-                    <div className="text-[11px] font-medium text-slate-500">Deposits Claimed</div>
+                  <button
+                    type="button"
+                    onClick={() => openLedgerFiltered('used')}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-emerald-50 p-2.5 text-left transition-colors"
+                  >
+                    <div className="text-[11px] font-medium text-slate-500">Deposits Claimed (Used)</div>
                     <div className="font-mono text-sm font-bold text-emerald-700 tabular-nums mt-0.5">
                       {settings.hideBalances
                         ? '••••••'
                         : `${hulubetStats.depositsClaimedEtb.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB`}
                     </div>
-                  </div>
+                  </button>
 
                   <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
                     <div className="text-[11px] font-medium text-slate-500">Withdrawals Verified</div>
@@ -674,8 +721,12 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
-                    <div className="text-[11px] font-medium text-slate-500">Pending / Unclaimed</div>
+                  <button
+                    type="button"
+                    onClick={() => openLedgerFiltered('unused')}
+                    className="rounded-lg border border-slate-200 bg-slate-50/70 hover:bg-amber-50 p-2.5 text-left transition-colors"
+                  >
+                    <div className="text-[11px] font-medium text-slate-500">Unused / Unclaimed</div>
                     <div className="font-mono text-sm font-bold text-amber-800 tabular-nums mt-0.5">
                       {hulubetStats.pendingUnclaimedCount}{' '}
                       <span className="text-[11px] font-normal text-slate-500">
@@ -684,7 +735,7 @@ export default function App() {
                           : `(${hulubetStats.pendingUnclaimedEtb.toLocaleString('en-US', { maximumFractionDigits: 0 })} ETB)`}
                       </span>
                     </div>
-                  </div>
+                  </button>
 
                   <button
                     type="button"
@@ -734,6 +785,9 @@ export default function App() {
                 onAiParsePayment={handleAiParsePayment}
                 onRefreshServerStatus={handleRefreshServerStatus}
                 refreshingServerStatus={refreshingServerStatus}
+                onWakeServer={handleWakeAndRetryServer}
+                wakingServer={wakingServer}
+                onBindManualFt={handleBindManualFt}
                 onCheckTransactionStatus={handleCheckTransactionStatus}
                 serverUrlConfigured={serverUrlConfigured}
                 onOpenSettings={() => setShowSettingsModal(true)}
@@ -859,6 +913,9 @@ export default function App() {
                     onAiParsePayment={handleAiParsePayment}
                     onRefreshServerStatus={handleRefreshServerStatus}
                     refreshingServerStatus={refreshingServerStatus}
+                    onWakeServer={handleWakeAndRetryServer}
+                    wakingServer={wakingServer}
+                    onBindManualFt={handleBindManualFt}
                     onCheckTransactionStatus={handleCheckTransactionStatus}
                     serverUrlConfigured={serverUrlConfigured}
                     initialStatusFilter={ledgerStatusFilter}
@@ -995,6 +1052,8 @@ export default function App() {
         onClose={() => setShowVerifyModal(false)}
         payments={payments}
         settings={settings}
+        onWakeServer={handleWakeAndRetryServer}
+        onBindManualFt={handleBindManualFt}
       />
 
       <AboutModal

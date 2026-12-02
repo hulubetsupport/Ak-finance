@@ -12,17 +12,46 @@ import {
   Loader2,
   ExternalLink,
   ReceiptText,
+  Zap,
+  Database,
 } from 'lucide-react';
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { PaymentRecord, AppSettings } from '../types/index.ts';
 import { parseBankSms, buildOfficialReceiptUrl } from '../utils/smsParser.ts';
-import { resolveHuluBetEndpointUrl } from '../utils/hulubetSync.ts';
+import {
+  resolveHuluBetEndpointUrl,
+  normalizeUsageStatus,
+  hasUnresolvedCbeFt,
+  HuluBetUsageStatus,
+} from '../utils/hulubetSync.ts';
 
 interface LocalVerifyModalProps {
   isOpen: boolean;
   onClose: () => void;
   payments: PaymentRecord[];
   settings?: AppSettings;
+  onWakeServer?: (options?: { paymentId?: string; v2OrRef?: string }) => Promise<{
+    ok: boolean;
+    cbeRetried: boolean;
+    refreshedUpdated: number;
+    message: string;
+    needsAdminToken?: boolean;
+  }>;
+  onBindManualFt?: (params: {
+    paymentId?: string;
+    v2Code?: string;
+    ftInput: string;
+    adminToken?: string;
+    saveAdminToken?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedLocally: boolean;
+    serverSynced: boolean;
+    ft?: string;
+    needsAdminToken?: boolean;
+    message: string;
+    error?: string;
+  }>;
 }
 
 const VERIFY_BANKS = [
@@ -40,11 +69,45 @@ const VERIFY_BANKS = [
   'eBirr',
 ];
 
+function getUsageBadgeMeta(usage?: HuluBetUsageStatus): { label: string; className: string } | null {
+  switch (usage) {
+    case 'Unused':
+      return {
+        label: 'Unused · Ready to Claim',
+        className: 'bg-amber-50 text-amber-800 border-amber-200',
+      };
+    case 'Used':
+      return {
+        label: 'Used · Claimed',
+        className: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      };
+    case 'Payout_Verified':
+      return {
+        label: 'Used · Payout Verified',
+        className: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+      };
+    case 'Sent_Locked':
+      return {
+        label: 'Sent · Locked',
+        className: 'bg-slate-100 text-slate-700 border-slate-300',
+      };
+    case 'Audit_Only':
+      return {
+        label: 'Audit Only',
+        className: 'bg-slate-100 text-slate-700 border-slate-300',
+      };
+    default:
+      return null;
+  }
+}
+
 export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
   isOpen,
   onClose,
   payments,
   settings,
+  onWakeServer,
+  onBindManualFt,
 }) => {
   const [queryInput, setQueryInput] = useState('');
   const [amountInput, setAmountInput] = useState('');
@@ -61,6 +124,15 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
   const [checkingServer, setCheckingServer] = useState(false);
   const [serverCheckResult, setServerCheckResult] = useState<any | null>(null);
   const [serverCheckError, setServerCheckError] = useState<string | null>(null);
+
+  // Wake & manual FT bind state
+  const [waking, setWaking] = useState(false);
+  const [wakeNotice, setWakeNotice] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
+  const [manualFtInput, setManualFtInput] = useState('');
+  const [savingFt, setSavingFt] = useState(false);
+  const [manualFtMsg, setManualFtMsg] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
+  const [needsAdminToken, setNeedsAdminToken] = useState(false);
+  const [adminTokenInput, setAdminTokenInput] = useState('');
 
   if (!isOpen) return null;
 
@@ -99,6 +171,9 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
     setServerCheckError(null);
     setReceiptLookupResult(null);
     setReceiptLookupError(null);
+    setWakeNotice(null);
+    setManualFtMsg(null);
+    setNeedsAdminToken(false);
 
     const { ref: targetRef, extractedAmount, detectedBank } = extractSearchTarget(queryInput);
     if (!targetRef) return;
@@ -111,17 +186,22 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
       const pRef = (p.reference || '').toLowerCase().trim();
       const pFt = (p.ftNumber || '').toLowerCase().trim();
       const pV2 = (p.v2Code || '').toLowerCase().trim();
+      const pServerRef = (p.serverResult?.ref || '').toLowerCase().trim();
+      const pServerV2 = (p.serverResult?.v2 || '').toLowerCase().trim();
       const rawLower = (p.rawMessage || '').toLowerCase();
 
       return (
         pRef === normTarget ||
         pFt === normTarget ||
         pV2 === normTarget ||
+        pServerRef === normTarget ||
+        pServerV2 === normTarget ||
         (targetRef.length >= 6 && (pRef.includes(normTarget) || rawLower.includes(normTarget)))
       );
     });
 
     setMatchedPayment(found || null);
+    setManualFtInput(found?.ftNumber && /^FT/i.test(found.ftNumber) ? found.ftNumber : '');
     setSearchTriggered(true);
   };
 
@@ -154,9 +234,9 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
     }
   };
 
-  const handleCheckWithServerReadOnly = async () => {
+  const handleCheckWithServerReadOnly = async (overrideRef?: string) => {
     const { ref: targetRef } = extractSearchTarget(queryInput);
-    const searchRef = targetRef || matchedPayment?.reference;
+    const searchRef = (overrideRef || targetRef || matchedPayment?.reference || '').trim();
     if (!searchRef) return;
 
     const serverUrl = settings?.serverUrl?.trim();
@@ -202,6 +282,27 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
         return;
       }
 
+      // On web dev/server mode, try the local proxy first to avoid cross-origin blocks
+      try {
+        const proxyRes = await fetch('/api/sync/check', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: serverUrl, token: token.trim(), ref: searchRef, live: true }),
+        });
+        const proxyText = await proxyRes.text();
+        if (proxyText && !proxyText.trimStart().startsWith('<') && proxyRes.status !== 404 && proxyRes.status !== 405) {
+          const parsedProxy = JSON.parse(proxyText);
+          if (parsedProxy?.raw && Object.keys(parsedProxy.raw).length > 0) {
+            setServerCheckResult(parsedProxy.raw);
+            return;
+          }
+          if (parsedProxy?.error) {
+            setServerCheckError(parsedProxy.error);
+            return;
+          }
+        }
+      } catch {}
+
       const response = await fetch(checkUrl, { method: 'GET', headers: { Accept: 'application/json' } });
       const text = await response.text();
       try {
@@ -216,12 +317,94 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
     }
   };
 
+  const handleWakeAndProbe = async () => {
+    if (!onWakeServer) return;
+    const { ref: targetRef } = extractSearchTarget(queryInput);
+    const v2OrRef =
+      serverCheckResult?.v2_code ||
+      matchedPayment?.v2Code ||
+      matchedPayment?.serverResult?.v2 ||
+      targetRef ||
+      matchedPayment?.reference;
+
+    setWaking(true);
+    setWakeNotice(null);
+    try {
+      const res = await onWakeServer({
+        paymentId: matchedPayment?.id,
+        v2OrRef: v2OrRef || undefined,
+      });
+      setWakeNotice({ type: res.ok ? 'ok' : 'warn', text: res.message });
+      if (v2OrRef) {
+        await handleCheckWithServerReadOnly(v2OrRef);
+      }
+    } finally {
+      setWaking(false);
+    }
+  };
+
+  const handleSaveManualFt = async () => {
+    if (!onBindManualFt || !manualFtInput.trim()) return;
+    const { ref: targetRef } = extractSearchTarget(queryInput);
+    const resolvedV2 =
+      serverCheckResult?.v2_code ||
+      matchedPayment?.v2Code ||
+      matchedPayment?.serverResult?.v2 ||
+      (targetRef.startsWith('v2-') ? targetRef : undefined);
+
+    setSavingFt(true);
+    setManualFtMsg(null);
+    try {
+      const res = await onBindManualFt({
+        paymentId: matchedPayment?.id,
+        v2Code: resolvedV2,
+        ftInput: manualFtInput.trim(),
+        adminToken: adminTokenInput.trim() || undefined,
+        saveAdminToken: true,
+      });
+
+      if (res.ok) {
+        setManualFtMsg({ type: 'ok', text: res.message });
+        setNeedsAdminToken(false);
+        if (res.ft) {
+          setMatchedPayment(prev => (prev ? { ...prev, reference: res.ft!, ftNumber: res.ft! } : prev));
+          if (res.serverSynced) {
+            await handleCheckWithServerReadOnly(res.ft);
+          }
+        }
+      } else {
+        if (res.needsAdminToken) setNeedsAdminToken(true);
+        setManualFtMsg({ type: 'warn', text: res.error || res.message });
+      }
+    } finally {
+      setSavingFt(false);
+    }
+  };
+
+  const liveMatchedPayment = matchedPayment
+    ? payments.find(p => p.id === matchedPayment.id) || matchedPayment
+    : null;
+
   const searchedAmount = parseFloat(amountInput.replace(/,/g, ''));
   const hasAmountInput = !isNaN(searchedAmount) && amountInput.trim() !== '';
-  const isAmountMatch = matchedPayment && hasAmountInput && Math.abs(matchedPayment.amount - searchedAmount) < 0.01;
+  const isAmountMatch =
+    liveMatchedPayment && hasAmountInput && Math.abs(liveMatchedPayment.amount - searchedAmount) < 0.01;
+
+  const localUsageBadge = getUsageBadgeMeta(liveMatchedPayment?.serverResult?.usage);
+  const serverUsage = normalizeUsageStatus(serverCheckResult?.usage);
+  const serverUsageBadge = getUsageBadgeMeta(serverUsage);
+  const { ref: extractedRef } = extractSearchTarget(queryInput);
+
+  const showManualFtPanel = Boolean(
+    onBindManualFt &&
+      (serverCheckResult?.status === 'Found_FT_Pending' ||
+        (serverCheckResult?.v2_code && !serverCheckResult?.ref_no && !serverCheckResult?.ref) ||
+        (liveMatchedPayment && hasUnresolvedCbeFt(liveMatchedPayment)) ||
+        extractedRef.startsWith('v2-'))
+  );
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
       <div className="bg-white w-full max-w-lg rounded-2xl p-5 border border-slate-200 space-y-4 max-h-[90dvh] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 border-b border-slate-200">
           <div className="flex items-center gap-2.5">
@@ -230,10 +413,10 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-900">
-                Payment & Receipt Verification
+                Payment &amp; Receipt Verification
               </h3>
               <p className="text-xs text-slate-500">
-                Search local store & build/check official Ethiopian bank receipts
+                Search local store, check Used/Unused status &amp; resolve CBE FT
               </p>
             </div>
           </div>
@@ -367,7 +550,7 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
         {/* Local Search Result */}
         {searchTriggered && (
           <div className="space-y-3">
-            {matchedPayment ? (
+            {liveMatchedPayment ? (
               <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 space-y-3">
                 <div className="flex items-center justify-between flex-wrap gap-2 text-xs">
                   <span className="inline-flex items-center gap-1.5 font-bold text-emerald-800">
@@ -375,18 +558,32 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
                     <span>Found in Local Storage</span>
                   </span>
 
-                  {hasAmountInput && (
-                    isAmountMatch ? (
-                      <span className="text-xs font-semibold text-emerald-700">Amount Matches</span>
-                    ) : (
-                      <span className="text-xs font-semibold text-amber-800">
-                        Mismatch (Expected {searchedAmount.toLocaleString()} vs {matchedPayment.amount.toLocaleString()})
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {localUsageBadge && (
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${localUsageBadge.className}`}
+                      >
+                        {localUsageBadge.label}
                       </span>
-                    )
-                  )}
+                    )}
+                    {hasUnresolvedCbeFt(liveMatchedPayment) && (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold bg-indigo-50 text-indigo-800 border-indigo-200">
+                        FT Pending
+                      </span>
+                    )}
+                    {hasAmountInput && (
+                      isAmountMatch ? (
+                        <span className="text-xs font-semibold text-emerald-700">Amount Matches</span>
+                      ) : (
+                        <span className="text-xs font-semibold text-amber-800">
+                          Mismatch (Expected {searchedAmount.toLocaleString()} vs {liveMatchedPayment.amount.toLocaleString()})
+                        </span>
+                      )
+                    )}
+                  </div>
                 </div>
 
-                {matchedPayment.type === 'sent' && (
+                {liveMatchedPayment.type === 'sent' && (
                   <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-900">
                     <strong>Outgoing Payment:</strong> This is a debit sent from your account, not an incoming customer payment.
                   </div>
@@ -395,39 +592,54 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
                 <div className="grid grid-cols-2 gap-2 text-xs pt-2 border-t border-slate-200">
                   <div>
                     <span className="text-[11px] text-slate-500 block">Bank</span>
-                    <span className="font-semibold text-slate-900">{matchedPayment.bank}</span>
+                    <span className="font-semibold text-slate-900">{liveMatchedPayment.bank}</span>
                   </div>
                   <div>
                     <span className="text-[11px] text-slate-500 block">Direction</span>
                     <span className="font-semibold capitalize flex items-center gap-1 text-slate-900">
-                      {matchedPayment.type === 'received' ? <ArrowDownLeft size={12} /> : <ArrowUpRight size={12} />}
-                      {matchedPayment.type} ({matchedPayment.category || 'other'})
+                      {liveMatchedPayment.type === 'received' ? <ArrowDownLeft size={12} /> : <ArrowUpRight size={12} />}
+                      {liveMatchedPayment.type} ({liveMatchedPayment.category || 'other'})
                     </span>
                   </div>
                   <div>
                     <span className="text-[11px] text-slate-500 block">Amount</span>
                     <span className="font-bold text-sm text-[#0F4C3A] tabular-nums">
-                      ETB {matchedPayment.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      ETB {liveMatchedPayment.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}
                     </span>
                   </div>
                   <div>
                     <span className="text-[11px] text-slate-500 block">Counterparty</span>
-                    <span className="font-semibold text-slate-900 truncate block">{matchedPayment.counterparty || 'None'}</span>
+                    <span className="font-semibold text-slate-900 truncate block">{liveMatchedPayment.counterparty || 'None'}</span>
                   </div>
                   <div>
                     <span className="text-[11px] text-slate-500 block">Reference / FT</span>
-                    <span className="font-mono font-semibold text-slate-800 truncate block">{matchedPayment.ftNumber || matchedPayment.reference || 'None'}</span>
+                    <span className="font-mono font-semibold text-slate-800 truncate block">
+                      {liveMatchedPayment.ftNumber || liveMatchedPayment.reference || 'None'}
+                    </span>
                   </div>
                   <div>
-                    <span className="text-[11px] text-slate-500 block">Date & Time</span>
-                    <span className="font-mono text-[11px] text-slate-700">{new Date(matchedPayment.timestamp).toLocaleString()}</span>
+                    <span className="text-[11px] text-slate-500 block">Date &amp; Time</span>
+                    <span className="font-mono text-[11px] text-slate-700">
+                      {new Date(liveMatchedPayment.timestamp).toLocaleString()}
+                    </span>
                   </div>
+                  {liveMatchedPayment.serverResult?.claimed_by && (
+                    <div className="col-span-2">
+                      <span className="text-[11px] text-slate-500 block">Claimed By</span>
+                      <span className="font-semibold text-emerald-800">
+                        {liveMatchedPayment.serverResult.claimed_by}
+                        {liveMatchedPayment.serverResult.claimed_txn_id
+                          ? ` (${liveMatchedPayment.serverResult.claimed_txn_id})`
+                          : ''}
+                      </span>
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-2 border-t border-slate-200">
                   <span className="text-[11px] font-semibold text-slate-600 block mb-1">Raw Bank SMS</span>
                   <div className="p-2.5 rounded-lg bg-white border border-slate-200 font-mono text-[11px] text-slate-700 break-words select-all">
-                    {matchedPayment.rawMessage}
+                    {liveMatchedPayment.rawMessage}
                   </div>
                 </div>
               </div>
@@ -436,26 +648,51 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
                 <XCircle size={20} className="text-rose-600 mx-auto" />
                 <div className="text-xs font-bold text-rose-900">Not Found in Local Storage</div>
                 <p className="text-xs text-rose-700">
-                  No captured SMS matches that reference in your local store. You can still check the official bank portal above.
+                  No captured SMS matches that reference in your local store. You can still check HuluBet or the official bank portal.
                 </p>
               </div>
             )}
 
-            {/* Optional Read-Only Server Check */}
+            {/* HuluBet Server Check, Wake & Manual FT Resolution */}
             {settings?.serverUrl?.trim() && (
-              <div className="pt-2 border-t border-slate-200 space-y-2">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-slate-700">Optional Webhook Read-Only Check</span>
-                  <button
-                    type="button"
-                    onClick={handleCheckWithServerReadOnly}
-                    disabled={checkingServer}
-                    className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap"
-                  >
-                    {checkingServer ? <Loader2 size={12} className="animate-spin" /> : <Globe size={12} />}
-                    <span>Check /api/check</span>
-                  </button>
+              <div className="pt-2 border-t border-slate-200 space-y-2.5">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <span className="text-xs font-semibold text-slate-700">HuluBet Server Status Check</span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {onWakeServer && (
+                      <button
+                        type="button"
+                        onClick={handleWakeAndProbe}
+                        disabled={waking || checkingServer}
+                        className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 disabled:opacity-50 flex items-center gap-1 whitespace-nowrap"
+                      >
+                        <Zap size={12} className={waking ? 'animate-pulse' : ''} />
+                        <span>{waking ? 'Waking...' : 'Wake & Retry FT'}</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleCheckWithServerReadOnly()}
+                      disabled={checkingServer}
+                      className="px-3 py-1.5 rounded-lg border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 flex items-center gap-1.5 whitespace-nowrap"
+                    >
+                      {checkingServer ? <Loader2 size={12} className="animate-spin" /> : <Globe size={12} />}
+                      <span>Check /api/check</span>
+                    </button>
+                  </div>
                 </div>
+
+                {wakeNotice && (
+                  <div
+                    className={`p-2.5 rounded-lg border text-xs font-medium ${
+                      wakeNotice.type === 'ok'
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                        : 'bg-amber-50 border-amber-200 text-amber-900'
+                    }`}
+                  >
+                    {wakeNotice.text}
+                  </div>
+                )}
 
                 {serverCheckError && (
                   <div className="p-2.5 bg-rose-50 border border-rose-200 rounded-lg text-xs text-rose-700 font-mono">
@@ -464,9 +701,113 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
                 )}
 
                 {serverCheckResult && (
-                  <pre className="p-3 bg-slate-900 text-emerald-400 rounded-lg font-mono text-[11px] whitespace-pre-wrap break-words overflow-x-auto">
-                    {JSON.stringify(serverCheckResult, null, 2)}
-                  </pre>
+                  <div className="space-y-2">
+                    <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-2 text-xs">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          {serverUsageBadge ? (
+                            <span
+                              className={`inline-flex items-center px-2 py-0.5 rounded-md border text-[11px] font-semibold ${serverUsageBadge.className}`}
+                            >
+                              {serverUsageBadge.label}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-slate-700">
+                              Status: {String(serverCheckResult.status || 'Unknown')}
+                            </span>
+                          )}
+                          {serverCheckResult.status === 'Found_FT_Pending' && (
+                            <span className="inline-flex items-center px-2 py-0.5 rounded-md border border-indigo-200 bg-indigo-50 text-[11px] font-semibold text-indigo-800">
+                              Found_FT_Pending
+                            </span>
+                          )}
+                        </div>
+                        {serverCheckResult.agent && (
+                          <span className="text-[11px] text-slate-500">
+                            Device: <strong className="text-slate-800">{serverCheckResult.agent}</strong>
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 pt-1 border-t border-slate-200/80 text-[11px]">
+                        <div>
+                          <span className="text-slate-500 block">Ref / FT</span>
+                          <span className="font-mono font-semibold text-slate-900 break-all">
+                            {serverCheckResult.ref_no || serverCheckResult.ref || serverCheckResult.v2_code || 'Pending'}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-slate-500 block">Claimed Info</span>
+                          <span className="font-semibold text-slate-900 break-all">
+                            {serverCheckResult.claimed_by
+                              ? `${serverCheckResult.claimed_by}${serverCheckResult.claimed_txn_id ? ` · ${serverCheckResult.claimed_txn_id}` : ''}`
+                              : 'Not claimed yet'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+
+                    <pre className="p-3 bg-slate-900 text-emerald-400 rounded-lg font-mono text-[11px] whitespace-pre-wrap break-words overflow-x-auto">
+                      {JSON.stringify(serverCheckResult, null, 2)}
+                    </pre>
+                  </div>
+                )}
+
+                {showManualFtPanel && (
+                  <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                        <Database size={13} className="text-indigo-700" />
+                        <span>Save CBE FT -&gt; Database</span>
+                      </div>
+                      {(serverCheckResult?.v2_code || liveMatchedPayment?.v2Code || liveMatchedPayment?.serverResult?.v2) && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-indigo-800 truncate max-w-[150px]">
+                          {serverCheckResult?.v2_code || liveMatchedPayment?.v2Code || liveMatchedPayment?.serverResult?.v2}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-indigo-900/80 leading-snug">
+                      Paste the CBE <span className="font-mono font-semibold">FT...</span> code or{' '}
+                      <span className="font-mono">apps.cbe.com.et</span> receipt URL to bind it into HuluBet Postgres immediately.
+                    </p>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={manualFtInput}
+                        onChange={e => setManualFtInput(e.target.value)}
+                        placeholder="FT26331V9Y3K or CBE link"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={savingFt || !manualFtInput.trim()}
+                        onClick={handleSaveManualFt}
+                        className="px-3 py-2 rounded-lg bg-[#0F4C3A] text-white text-xs font-semibold hover:bg-[#0B3B2E] disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        {savingFt ? 'Saving...' : 'Save FT to DB'}
+                      </button>
+                    </div>
+                    {needsAdminToken && (
+                      <input
+                        type="password"
+                        value={adminTokenInput}
+                        onChange={e => setAdminTokenInput(e.target.value)}
+                        placeholder="Paste Owner SECRET_TOKEN to write to DB..."
+                        className="w-full px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono"
+                      />
+                    )}
+                    {manualFtMsg && (
+                      <div
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                          manualFtMsg.type === 'ok'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        {manualFtMsg.text}
+                      </div>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -475,7 +816,7 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
 
         <div className="text-[11px] text-slate-500 text-center flex items-center justify-center gap-1.5 pt-2 border-t border-slate-100">
           <ShieldCheck size={12} className="text-emerald-700" />
-          <span>Read-only local & official receipt verification.</span>
+          <span>Local, official bank &amp; HuluBet database verification.</span>
         </div>
       </div>
     </div>

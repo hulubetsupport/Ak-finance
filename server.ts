@@ -9,6 +9,7 @@ import {
   resolveHuluBetEndpointUrl,
   normalizeHuluBetServerRecord,
   extractRecentArrayFromPayload,
+  normalizeManualFtInput,
 } from './src/utils/hulubetSync.ts';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -503,9 +504,9 @@ Rules:
     }
   });
 
-  // HuluBet Single Ref Check (/api/check?token=T&ref=REF)
+  // HuluBet Single Ref Check (/api/check?token=T&ref=REF[&live=1])
   app.post('/api/sync/check', async (req, res) => {
-    const { url, serverUrl, token, ref } = req.body || {};
+    const { url, serverUrl, token, ref, live } = req.body || {};
     const targetInputUrl = typeof url === 'string' && url.trim() ? url.trim() : typeof serverUrl === 'string' ? serverUrl.trim() : '';
     const cleanRef = typeof ref === 'string' ? ref.trim() : '';
     if (!targetInputUrl || !isSafeExternalUrl(targetInputUrl)) {
@@ -519,10 +520,11 @@ Rules:
 
     try {
       const endpointBase = resolveHuluBetEndpointUrl(targetInputUrl, '/api/check');
-      const fullUrl = `${endpointBase}?token=${encodeURIComponent(String(token || ''))}&ref=${encodeURIComponent(cleanRef)}`;
+      const liveQs = live ? '&live=1' : '';
+      const fullUrl = `${endpointBase}?token=${encodeURIComponent(String(token || ''))}&ref=${encodeURIComponent(cleanRef)}${liveQs}`;
 
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 10000);
+      const timer = setTimeout(() => controller.abort(), 12000);
       const response = await fetch(fullUrl, {
         method: 'GET',
         signal: controller.signal,
@@ -552,10 +554,138 @@ Rules:
         ok: response.ok,
         httpCode: response.status,
         record: normalized,
+        raw: parsedJson,
         error: errDetail,
       });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Network error checking reference';
+      res.status(502).json({ ok: false, httpCode: 0, error: msg });
+    }
+  });
+
+  // Wake HuluBet Server & Retry Pending CBE FT Resolution (/api/cbe/retry?token=OWNER_TOKEN)
+  app.post('/api/sync/cbe-retry', async (req, res) => {
+    const { url, serverUrl, token } = req.body || {};
+    const targetInputUrl = typeof url === 'string' && url.trim() ? url.trim() : typeof serverUrl === 'string' ? serverUrl.trim() : '';
+    if (!targetInputUrl || !isSafeExternalUrl(targetInputUrl)) {
+      res.status(400).json({ ok: false, httpCode: 0, error: 'Invalid or unsafe server URL.' });
+      return;
+    }
+
+    try {
+      const wakeUrl = resolveHuluBetEndpointUrl(targetInputUrl, '/');
+      try {
+        const wakeCtrl = new AbortController();
+        const wakeTimer = setTimeout(() => wakeCtrl.abort(), 8000);
+        await fetch(wakeUrl, { method: 'GET', signal: wakeCtrl.signal });
+        clearTimeout(wakeTimer);
+      } catch {
+        // Ignore wake ping timeout; retry call below wakes as well
+      }
+
+      const endpointBase = resolveHuluBetEndpointUrl(targetInputUrl, '/api/cbe/retry');
+      const fullUrl = `${endpointBase}?token=${encodeURIComponent(String(token || ''))}`;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      const response = await fetch(fullUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      clearTimeout(timer);
+
+      const rawText = await response.text();
+      let parsedJson: any = {};
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch {
+        // non-JSON reply
+      }
+
+      const errDetail = !response.ok
+        ? typeof parsedJson?.error === 'string'
+          ? parsedJson.error
+          : response.status === 401
+            ? 'Owner token required (HTTP 401 Unauthorized)'
+            : `HTTP ${response.status}`
+        : undefined;
+
+      res.json({
+        ok: response.ok,
+        httpCode: response.status,
+        data: parsedJson,
+        error: errDetail,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Network error retrying CBE FT queue';
+      res.status(502).json({ ok: false, httpCode: 0, error: msg });
+    }
+  });
+
+  // Bind Manual CBE FT to HuluBet Verify-Server Database (/api/cbe/resolve?token=OWNER_TOKEN&v2=v2-...&ft=FT...)
+  app.post('/api/sync/cbe-resolve', async (req, res) => {
+    const { url, serverUrl, token, v2, ft } = req.body || {};
+    const targetInputUrl = typeof url === 'string' && url.trim() ? url.trim() : typeof serverUrl === 'string' ? serverUrl.trim() : '';
+    const cleanV2 = typeof v2 === 'string' ? v2.trim() : '';
+    const normFt = normalizeManualFtInput(String(ft || ''));
+
+    if (!targetInputUrl || !isSafeExternalUrl(targetInputUrl)) {
+      res.status(400).json({ ok: false, httpCode: 0, error: 'Invalid or unsafe server URL.' });
+      return;
+    }
+    if (!normFt.ok || !normFt.ft) {
+      res.status(400).json({ ok: false, httpCode: 400, error: normFt.error || 'Invalid CBE FT reference.' });
+      return;
+    }
+    if (!cleanV2 || !cleanV2.startsWith('v2-')) {
+      res.status(400).json({ ok: false, httpCode: 400, error: 'Valid v2- code is required to resolve on server.' });
+      return;
+    }
+
+    try {
+      const endpointBase = resolveHuluBetEndpointUrl(targetInputUrl, '/api/cbe/resolve');
+      const fullUrl =
+        `${endpointBase}?token=${encodeURIComponent(String(token || ''))}` +
+        `&v2=${encodeURIComponent(cleanV2)}` +
+        `&ft=${encodeURIComponent(normFt.ft)}`;
+
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 15000);
+      const response = await fetch(fullUrl, {
+        method: 'GET',
+        signal: controller.signal,
+        headers: { Accept: 'application/json' },
+      });
+      clearTimeout(timer);
+
+      const rawText = await response.text();
+      let parsedJson: any = {};
+      try {
+        parsedJson = JSON.parse(rawText);
+      } catch {
+        // non-JSON reply
+      }
+
+      const errDetail = !response.ok
+        ? typeof parsedJson?.error === 'string'
+          ? parsedJson.error
+          : response.status === 401
+            ? 'Owner token required (HTTP 401 Unauthorized)'
+            : response.status === 404
+              ? parsedJson?.status || 'Not pending on server (may already be resolved)'
+              : `HTTP ${response.status}`
+        : undefined;
+
+      res.json({
+        ok: response.ok,
+        httpCode: response.status,
+        data: parsedJson,
+        ft: normFt.ft,
+        error: errDetail,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Network error saving FT to server database';
       res.status(502).json({ ok: false, httpCode: 0, error: msg });
     }
   });

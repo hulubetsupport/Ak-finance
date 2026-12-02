@@ -592,20 +592,41 @@ export const saveNativeOpeningBalance = async (bank: string, amount: number): Pr
 };
 
 export const getNativeSmsOverrides = async (): Promise<SmsOverridesMap> => {
+  let simMap: SmsOverridesMap = {};
+  try {
+    const rawSim = localStorage.getItem('ak_sms_overrides_sim');
+    if (rawSim) simMap = JSON.parse(rawSim) || {};
+  } catch {}
+
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.getSmsOverrides) {
     try {
       const raw = (window as any).AndroidBridge.getSmsOverrides();
-      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const nativeMap: SmsOverridesMap = (typeof raw === 'string' ? JSON.parse(raw) : raw) || {};
+      const merged: SmsOverridesMap = { ...simMap };
+      for (const [k, nVal] of Object.entries(nativeMap)) {
+        const sVal = simMap[k];
+        if (!sVal) {
+          merged[k] = nVal;
+        } else {
+          merged[k] = {
+            ...nVal,
+            counterparty: nVal.counterparty ?? sVal.counterparty ?? null,
+            direction: nVal.direction ?? sVal.direction ?? null,
+            note: nVal.note || sVal.note || '',
+            tag: nVal.tag || sVal.tag || '',
+            isHidden: Boolean(nVal.isHidden),
+            reference: sVal.reference || nVal.reference,
+            category: sVal.category || nVal.category,
+          };
+        }
+      }
+      return merged;
     } catch (e) {
       console.warn('Failed reading sms overrides:', e);
     }
   }
 
-  try {
-    const raw = localStorage.getItem('ak_sms_overrides_sim');
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return {};
+  return simMap;
 };
 
 export const saveNativeSmsOverride = async (
@@ -776,6 +797,7 @@ export interface NativeServerResult {
   httpCode: number;
   status: 'Saved' | 'Duplicate' | 'Ignored' | 'Unknown';
   ref?: string;
+  v2?: string;
   reason?: string;
   raw?: string;
   at: number;
@@ -784,7 +806,7 @@ export interface NativeServerResult {
   amount?: number;
   balance?: number;
   agent?: string;
-  usage?: 'Unused' | 'Used' | 'Sent_Locked' | 'Payout_Verified';
+  usage?: 'Unused' | 'Used' | 'Sent_Locked' | 'Payout_Verified' | 'Audit_Only';
   claimed_by?: string;
   claimed_txn_id?: string;
   needsReview?: boolean;
@@ -793,20 +815,38 @@ export interface NativeServerResult {
 }
 
 export const getNativeServerResults = async (): Promise<Record<string, NativeServerResult>> => {
+  let simMap: Record<string, NativeServerResult> = {};
+  try {
+    const rawSim = localStorage.getItem('ak_server_results_sim');
+    if (rawSim) simMap = JSON.parse(rawSim) || {};
+  } catch {}
+
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.getServerResults) {
     try {
       const raw = (window as any).AndroidBridge.getServerResults();
-      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      const nativeMap: Record<string, NativeServerResult> = (typeof raw === 'string' ? JSON.parse(raw) : raw) || {};
+      const merged: Record<string, NativeServerResult> = { ...simMap };
+      for (const [k, nVal] of Object.entries(nativeMap)) {
+        const sVal = simMap[k];
+        if (!sVal) {
+          merged[k] = nVal;
+        } else {
+          merged[k] = {
+            ...nVal,
+            ...sVal,
+            ref: sVal.ref || nVal.ref,
+            v2: sVal.v2 || nVal.v2,
+            raw: sVal.raw || nVal.raw,
+          };
+        }
+      }
+      return merged;
     } catch (e) {
       console.warn('Failed reading native server results:', e);
     }
   }
 
-  try {
-    const raw = localStorage.getItem('ak_server_results_sim');
-    if (raw) return JSON.parse(raw);
-  } catch {}
-  return {};
+  return simMap;
 };
 
 export const saveNativeServerResultsBatch = async (
@@ -1045,13 +1085,33 @@ export const mergeNativeServerResult = async (
       status: 'Saved' as const,
       at: Date.now(),
     };
-    current[key] = {
+    const merged: NativeServerResult = {
       ...prev,
       ...patch,
       smsId,
+      ref: patch.ref || prev.ref,
+      v2: patch.v2 || prev.v2,
       at: patch.at ?? prev.at ?? Date.now(),
     };
+    current[key] = merged;
     localStorage.setItem('ak_server_results_sim', JSON.stringify(current));
+
+    if (
+      typeof window !== 'undefined' &&
+      (window as any).AndroidBridge?.saveServerResult &&
+      (patch.ref || patch.usage || patch.claimed_by || patch.claimed_txn_id || patch.v2)
+    ) {
+      try {
+        (window as any).AndroidBridge.saveServerResult(
+          smsId,
+          merged.httpCode || 200,
+          merged.status || 'Saved',
+          merged.ref || '',
+          merged.reason || '',
+          merged.raw || JSON.stringify(merged)
+        );
+      } catch {}
+    }
     return true;
   } catch {
     return false;

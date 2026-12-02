@@ -35,7 +35,9 @@ import {
   extractRecentArrayFromPayload,
   normalizeRefKey,
   isInvalidHealthcheckSyncResult,
+  normalizeManualFtInput,
   HuluBetNormalizedRecord,
+  HuluBetEndpointPath,
 } from '../utils/hulubetSync.ts';
 import {
   getNativeSettings,
@@ -398,7 +400,7 @@ class DatabaseService {
           raw: sr.raw,
           at: sr.at,
           resolving: !!parsedRaw.resolving,
-          v2: parsedRaw.v2,
+          v2: (sr as any).v2 || parsedRaw.v2 || parsedRaw.v2_code,
           bank: sr.bank || parsedRaw.bank,
           type: sr.type || parsedRaw.type,
           amount: sr.amount ?? parsedRaw.amount,
@@ -757,7 +759,7 @@ class DatabaseService {
 
   private async directHuluBetGet(
     serverUrl: string,
-    endpointPath: '/webhook/sms' | '/api/recent' | '/api/check',
+    endpointPath: HuluBetEndpointPath,
     query: Record<string, string | number>
   ): Promise<{ httpCode: number; ok: boolean; rawText: string; parsedJson: any }> {
     const endpointBase = resolveHuluBetEndpointUrl(serverUrl, endpointPath);
@@ -921,18 +923,22 @@ class DatabaseService {
     };
   }
 
-  private async callHuluBetCheck(serverUrl: string, token: string, ref: string): Promise<any> {
+  private async callHuluBetCheck(serverUrl: string, token: string, ref: string, live: boolean = false): Promise<any> {
     const proxied = await this.tryLocalSyncProxy('/api/sync/check', {
       url: serverUrl,
       token: token.trim(),
       ref,
+      live,
     });
     if (proxied) return proxied;
 
-    const { httpCode, ok, parsedJson } = await this.directHuluBetGet(serverUrl, '/api/check', {
+    const query: Record<string, string | number> = {
       token: token.trim(),
       ref,
-    });
+    };
+    if (live) query.live = 1;
+
+    const { httpCode, ok, parsedJson } = await this.directHuluBetGet(serverUrl, '/api/check', query);
     const candidateObj = parsedJson?.transaction || parsedJson?.item || parsedJson?.data || parsedJson;
     const normalized = ok ? normalizeHuluBetServerRecord(candidateObj) : null;
     const errDetail = !ok
@@ -947,7 +953,67 @@ class DatabaseService {
       ok,
       httpCode,
       record: normalized,
+      raw: parsedJson,
       error: errDetail,
+    };
+  }
+
+  private async callHuluBetCbeRetry(serverUrl: string, adminToken: string): Promise<any> {
+    const proxied = await this.tryLocalSyncProxy('/api/sync/cbe-retry', {
+      url: serverUrl,
+      token: adminToken.trim(),
+    });
+    if (proxied) return proxied;
+
+    try {
+      await this.directHuluBetGet(serverUrl, '/', {});
+    } catch {}
+
+    const { httpCode, ok, parsedJson } = await this.directHuluBetGet(serverUrl, '/api/cbe/retry', {
+      token: adminToken.trim(),
+    });
+    return {
+      ok,
+      httpCode,
+      data: parsedJson,
+      error: !ok
+        ? typeof parsedJson?.error === 'string'
+          ? parsedJson.error
+          : httpCode === 401
+            ? 'Owner token required (HTTP 401 Unauthorized)'
+            : `HTTP ${httpCode || 'Error'}`
+        : undefined,
+    };
+  }
+
+  private async callHuluBetCbeResolve(serverUrl: string, adminToken: string, v2: string, ft: string): Promise<any> {
+    const proxied = await this.tryLocalSyncProxy('/api/sync/cbe-resolve', {
+      url: serverUrl,
+      token: adminToken.trim(),
+      v2,
+      ft,
+    });
+    if (proxied) return proxied;
+
+    const { httpCode, ok, parsedJson } = await this.directHuluBetGet(serverUrl, '/api/cbe/resolve', {
+      token: adminToken.trim(),
+      v2,
+      ft,
+    });
+    return {
+      ok,
+      httpCode,
+      data: parsedJson,
+      ft,
+      error: !ok
+        ? typeof parsedJson?.error === 'string'
+          ? parsedJson.error
+          : httpCode === 401
+            ? 'Owner token required (HTTP 401 Unauthorized)'
+            : httpCode === 404
+              ? parsedJson?.status || 'Not pending on server'
+              : `HTTP ${httpCode || 'Error'}`
+        : undefined,
     };
   }
 
@@ -1017,7 +1083,7 @@ class DatabaseService {
       const payments = await this.getAllPayments(true);
       const refMap = new Map<string, PaymentRecord[]>();
       for (const p of payments) {
-        const candidates = [p.reference, p.ftNumber, p.v2Code, p.serverResult?.ref];
+        const candidates = [p.reference, p.ftNumber, p.v2Code, p.serverResult?.ref, p.serverResult?.v2];
         for (const c of candidates) {
           const k = normalizeRefKey(c);
           if (!k || k.startsWith('SMS-')) continue;
@@ -1030,15 +1096,19 @@ class DatabaseService {
       let updatedCount = 0;
       const now = Date.now();
       for (const item of items) {
-        const k = normalizeRefKey(item.ref);
-        if (!k) continue;
-        const matches = refMap.get(k);
-        if (!matches) continue;
-        for (const matchedPayment of matches) {
+        const matchedSet = new Set<PaymentRecord>();
+        for (const lookupKey of [normalizeRefKey(item.ref), normalizeRefKey(item.v2)]) {
+          if (!lookupKey) continue;
+          const hits = refMap.get(lookupKey);
+          if (hits) hits.forEach(p => matchedSet.add(p));
+        }
+        if (matchedSet.size === 0) continue;
+        for (const matchedPayment of matchedSet) {
           const smsId = Number(matchedPayment.id);
           if (!Number.isFinite(smsId)) continue;
           await mergeNativeServerResult(smsId, {
             ...(item.ref ? { ref: item.ref } : {}),
+            ...(item.v2 ? { v2: item.v2 } : {}),
             ...(item.bank ? { bank: item.bank } : {}),
             ...(item.type ? { type: item.type } : {}),
             ...(item.amount !== undefined ? { amount: item.amount } : {}),
@@ -1067,7 +1137,8 @@ class DatabaseService {
 
   public async checkTransactionStatus(
     paymentId: string,
-    ref: string
+    ref: string,
+    live: boolean = false
   ): Promise<{ ok: boolean; record?: HuluBetNormalizedRecord | null; httpCode: number; error?: string }> {
     const cleanRef = (ref || '').trim();
     if (!cleanRef || cleanRef.startsWith('SMS-')) {
@@ -1081,7 +1152,7 @@ class DatabaseService {
     }
 
     try {
-      const data = await this.callHuluBetCheck(targetUrl, token, cleanRef);
+      const data = await this.callHuluBetCheck(targetUrl, token, cleanRef, live);
       const httpCode = Number(data?.httpCode || 0);
       if (!data?.ok) {
         return {
@@ -1096,6 +1167,7 @@ class DatabaseService {
       if (norm && Number.isFinite(smsId)) {
         await mergeNativeServerResult(smsId, {
           ...(norm.ref ? { ref: norm.ref } : {}),
+          ...(norm.v2 ? { v2: norm.v2 } : {}),
           ...(norm.bank ? { bank: norm.bank } : {}),
           ...(norm.type ? { type: norm.type } : {}),
           ...(norm.amount !== undefined ? { amount: norm.amount } : {}),
@@ -1111,6 +1183,272 @@ class DatabaseService {
     } catch (err: any) {
       return { ok: false, httpCode: 0, error: err?.message || 'Failed checking /api/check' };
     }
+  }
+
+  /**
+   * Wake verify-server, flush offline queue, trigger CBE FT retry resolver (when Owner token is available),
+   * optionally probe a specific reference live (?live=1), and pull fresh /api/recent statuses.
+   */
+  public async wakeAndRetryServerFT(options?: {
+    paymentId?: string;
+    v2OrRef?: string;
+    adminToken?: string;
+  }): Promise<{
+    ok: boolean;
+    cbeRetried: boolean;
+    refreshedUpdated: number;
+    message: string;
+    needsAdminToken?: boolean;
+  }> {
+    const settings = await this.getSettings();
+    const targetUrl = (settings.serverUrl || '').trim();
+    if (!targetUrl) {
+      return {
+        ok: false,
+        cbeRetried: false,
+        refreshedUpdated: 0,
+        message: 'HuluBet server URL is not configured in Settings.',
+      };
+    }
+
+    const activeToken = (settings.secretKey || '').trim();
+    const ownerToken = (
+      options?.adminToken ||
+      (settings.deviceRole === 'owner' ? settings.secretKey : settings.roleTokens?.owner) ||
+      ''
+    ).trim();
+
+    let cbeRetried = false;
+    let needsAdminToken = false;
+
+    await this.processOfflineRetryQueue(true);
+
+    if (ownerToken) {
+      try {
+        const retryRes = await this.callHuluBetCbeRetry(targetUrl, ownerToken);
+        if (retryRes?.ok) {
+          cbeRetried = true;
+        } else if (retryRes?.httpCode === 401) {
+          needsAdminToken = true;
+        }
+      } catch {}
+    } else if (activeToken) {
+      needsAdminToken = true;
+    }
+
+    if (options?.v2OrRef && activeToken) {
+      await this.checkTransactionStatus(options.paymentId || '0', options.v2OrRef, true);
+    }
+
+    const refreshRes = await this.refreshRecentFromHuluBet();
+    if (!refreshRes.ok && !cbeRetried) {
+      return {
+        ok: false,
+        cbeRetried,
+        refreshedUpdated: 0,
+        needsAdminToken,
+        message: refreshRes.error || 'Could not wake HuluBet server.',
+      };
+    }
+
+    const parts: string[] = ['Server woken'];
+    if (cbeRetried) parts.push('CBE FT retry triggered');
+    if (options?.v2OrRef) parts.push('live /api/check ran');
+    if (refreshRes.ok) parts.push(`${refreshRes.updatedCount} matched from recent`);
+    if (needsAdminToken && !cbeRetried && !options?.v2OrRef) {
+      parts.push('set Owner token in Settings for batch /api/cbe/retry');
+    }
+
+    return {
+      ok: true,
+      cbeRetried,
+      refreshedUpdated: refreshRes.updatedCount,
+      needsAdminToken,
+      message: parts.join(' · '),
+    };
+  }
+
+  /**
+   * Special Solution: Save manual CBE FT locally AND push/bind directly into the HuluBet Postgres database
+   * via GET /api/cbe/resolve?token=OWNER_TOKEN&v2=v2-...&ft=FT...
+   */
+  public async bindManualCbeFtToServer(params: {
+    paymentId?: string;
+    v2Code?: string;
+    ftInput: string;
+    adminToken?: string;
+    saveAdminToken?: boolean;
+  }): Promise<{
+    ok: boolean;
+    savedLocally: boolean;
+    serverSynced: boolean;
+    ft?: string;
+    needsAdminToken?: boolean;
+    message: string;
+    error?: string;
+  }> {
+    const normFt = normalizeManualFtInput(params.ftInput);
+    if (!normFt.ok || !normFt.ft) {
+      return {
+        ok: false,
+        savedLocally: false,
+        serverSynced: false,
+        error: normFt.error || 'Invalid CBE FT reference.',
+        message: normFt.error || 'Invalid CBE FT reference.',
+      };
+    }
+
+    const cleanFt = normFt.ft;
+    const settings = await this.getSettings();
+    let payment: PaymentRecord | null = null;
+    if (params.paymentId) {
+      payment = await this.getPaymentById(params.paymentId);
+    }
+
+    const v2FromRaw = payment?.rawMessage?.match(/\b(v2-[A-Za-z0-9_-]+)\b/)?.[1];
+    const resolvedV2 = (params.v2Code || payment?.v2Code || payment?.serverResult?.v2 || v2FromRaw || '').trim();
+
+    // 1. Save FT locally immediately while preserving any existing override fields
+    let savedLocally = false;
+    if (params.paymentId) {
+      const overrides = await getNativeSmsOverrides();
+      const prev = overrides[String(params.paymentId)];
+      await this.saveSmsOverride(params.paymentId, {
+        counterparty: prev?.counterparty ?? payment?.counterparty ?? null,
+        direction: prev?.direction ?? payment?.type ?? null,
+        note: prev?.note ?? payment?.note ?? '',
+        tag: prev?.tag ?? payment?.tag ?? '',
+        isHidden: prev?.isHidden ?? false,
+        category: prev?.category ?? payment?.category,
+        reference: cleanFt,
+      });
+
+      const smsId = Number(params.paymentId);
+      if (Number.isFinite(smsId)) {
+        await mergeNativeServerResult(smsId, {
+          ref: cleanFt,
+          ...(resolvedV2 ? { v2: resolvedV2 } : {}),
+          lastCheckedAt: Date.now(),
+        });
+      }
+      savedLocally = true;
+    }
+
+    if (params.saveAdminToken && params.adminToken?.trim()) {
+      await this.saveSettings({
+        roleTokens: {
+          ...(settings.roleTokens || {}),
+          owner: params.adminToken.trim(),
+        },
+        ...(settings.deviceRole === 'owner' ? { secretKey: params.adminToken.trim() } : {}),
+      });
+    }
+
+    const targetUrl = (settings.serverUrl || '').trim();
+    if (!targetUrl) {
+      return {
+        ok: savedLocally,
+        savedLocally,
+        serverSynced: false,
+        ft: cleanFt,
+        message: `Saved ${cleanFt} locally (no server URL configured).`,
+      };
+    }
+
+    const ownerToken = (
+      params.adminToken ||
+      (settings.deviceRole === 'owner' ? settings.secretKey : settings.roleTokens?.owner) ||
+      ''
+    ).trim();
+
+    if (resolvedV2 && resolvedV2.startsWith('v2-')) {
+      if (!ownerToken) {
+        return {
+          ok: false,
+          savedLocally,
+          serverSynced: false,
+          ft: cleanFt,
+          needsAdminToken: true,
+          error: `Saved ${cleanFt} locally. Enter Owner Token to bind it to ${resolvedV2} in server database.`,
+          message: `Saved ${cleanFt} locally. Owner Token required to update server database.`,
+        };
+      }
+
+      try {
+        const res = await this.callHuluBetCbeResolve(targetUrl, ownerToken, resolvedV2, cleanFt);
+        if (res?.httpCode === 401) {
+          return {
+            ok: false,
+            savedLocally,
+            serverSynced: false,
+            ft: cleanFt,
+            needsAdminToken: true,
+            error: 'Owner Token rejected (HTTP 401). Enter the Owner SECRET_TOKEN to write to server database.',
+            message: 'Saved locally. Owner Token rejected (HTTP 401).',
+          };
+        }
+
+        if (res?.ok) {
+          if (params.paymentId) {
+            await this.checkTransactionStatus(params.paymentId, cleanFt, false);
+          }
+          await this.refreshRecentFromHuluBet();
+          return {
+            ok: true,
+            savedLocally,
+            serverSynced: true,
+            ft: cleanFt,
+            message: `Saved ${cleanFt} in Ak Finance & HuluBet database (${resolvedV2}).`,
+          };
+        }
+
+        // If server returned 404 Not_Pending, check if server already resolved this FT
+        if (res?.httpCode === 404 && params.paymentId) {
+          const chk = await this.checkTransactionStatus(params.paymentId, cleanFt, true);
+          await this.refreshRecentFromHuluBet();
+          if (chk.ok && chk.record?.ref) {
+            return {
+              ok: true,
+              savedLocally,
+              serverSynced: true,
+              ft: chk.record.ref,
+              message: `Server already resolved ${chk.record.ref} (${chk.record.usage || 'Synced'}).`,
+            };
+          }
+        }
+
+        return {
+          ok: false,
+          savedLocally,
+          serverSynced: false,
+          ft: cleanFt,
+          error: res?.error || 'Could not update server database.',
+          message: `Saved ${cleanFt} locally, but server returned: ${res?.error || 'error'}`,
+        };
+      } catch (err: any) {
+        return {
+          ok: false,
+          savedLocally,
+          serverSynced: false,
+          ft: cleanFt,
+          error: err?.message || 'Network error calling /api/cbe/resolve',
+          message: `Saved ${cleanFt} locally, server offline (${err?.message || 'network error'}).`,
+        };
+      }
+    }
+
+    // Fallback when no v2- code exists: sync via /webhook/sms or check existing FT on server
+    if (params.paymentId) {
+      await this.syncPaymentToServer(params.paymentId);
+      await this.checkTransactionStatus(params.paymentId, cleanFt, true);
+    }
+    return {
+      ok: true,
+      savedLocally,
+      serverSynced: true,
+      ft: cleanFt,
+      message: `Saved ${cleanFt} locally and checked server.`,
+    };
   }
 
   public async syncAllLocalToServer(): Promise<{ synced: number; needsReview: number; failed: number; error?: string }> {

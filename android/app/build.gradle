@@ -8,22 +8,38 @@ android {
         applicationId "com.akfinance.paymentdesk"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 1
-        versionName "1.0.0"
+        def ciRun = System.getenv("GITHUB_RUN_NUMBER")
+        def resolvedVersionCode = project.hasProperty("versionCode")
+            ? project.property("versionCode").toString().toInteger()
+            : ((ciRun != null && ciRun.isInteger()) ? (ciRun.toInteger() + 10) : 10)
+        versionCode resolvedVersionCode
+        versionName "1.1.0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'
         }
     }
 
+    signingConfigs {
+        shared {
+            storeFile file("akfinance-shared.p12")
+            storeType "PKCS12"
+            storePassword "akfinance_shared_key"
+            keyAlias "akfinance"
+            keyPassword "akfinance_shared_key"
+        }
+    }
+
     buildTypes {
         release {
             minifyEnabled false
+            signingConfig signingConfigs.shared
             proguardFiles getDefaultProguardFile('proguard-android.txt'), 'proguard-rules.pro'
         }
         debug {
             applicationIdSuffix ".debug"
             debuggable true
+            signingConfig signingConfigs.shared
         }
     }
 

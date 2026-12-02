@@ -5,7 +5,7 @@ export const DEFAULT_HULUBET_SERVER_URL = 'https://verifiy-server.app.aletcloud.
 
 export type DeviceRole = 'owner' | 'agent';
 
-export type HuluBetUsageStatus = 'Unused' | 'Used' | 'Sent_Locked' | 'Payout_Verified';
+export type HuluBetUsageStatus = 'Unused' | 'Used' | 'Sent_Locked' | 'Payout_Verified' | 'Audit_Only';
 
 export type HuluBetSendOutcome =
   | 'synced'
@@ -26,6 +26,7 @@ export interface HuluBetWebhookClassification {
 
 export interface HuluBetNormalizedRecord {
   ref?: string;
+  v2?: string;
   bank?: string;
   type?: string;
   amount?: number;
@@ -51,24 +52,91 @@ export interface HuluBetOverviewStats {
   latestCbeBalance: number | null;
 }
 
+export type HuluBetEndpointPath =
+  | '/'
+  | '/webhook/sms'
+  | '/api/recent'
+  | '/api/check'
+  | '/api/cbe/retry'
+  | '/api/cbe/resolve';
+
 /**
  * Resolve exact HuluBet endpoint URL regardless of whether the user entered the bare origin
  * (`https://verifiy-server.app.aletcloud.com`) or a full path (`/webhook/sms`).
  */
 export function resolveHuluBetEndpointUrl(
   baseOrFullUrl: string,
-  endpointPath: '/webhook/sms' | '/api/recent' | '/api/check'
+  endpointPath: HuluBetEndpointPath
 ): string {
   const cleaned = (baseOrFullUrl || '').trim();
   const parsed = new URL(cleaned);
   // Strip any known trailing HuluBet path before appending requested endpoint
   const basePath = parsed.pathname
-    .replace(/\/+(webhook\/sms|api\/recent|api\/check)\/?$/i, '')
+    .replace(/\/+(webhook\/sms|api\/recent|api\/check|api\/cbe\/retry|api\/cbe\/resolve)\/?$/i, '')
     .replace(/\/+$/, '');
-  parsed.pathname = `${basePath}${endpointPath}`;
+  parsed.pathname = endpointPath === '/' ? basePath || '/' : `${basePath}${endpointPath}`;
   parsed.search = '';
   parsed.hash = '';
   return parsed.toString();
+}
+
+/**
+ * Extract and normalize a CBE FT reference from direct user input or an apps.cbe.com.et URL.
+ */
+export function normalizeManualFtInput(raw: string): { ok: boolean; ft?: string; error?: string } {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) {
+    return { ok: false, error: 'Enter a CBE FT number (e.g. FT26331V9Y3K).' };
+  }
+
+  // Handle full CBE PDF receipt link (?id=FT26331V9Y3K12345678 or ?id=FT26331V9Y3K)
+  const idParamMatch = trimmed.match(/[?&]id=([A-Za-z0-9]+)/i);
+  const candidate = (idParamMatch?.[1] || trimmed).toUpperCase().replace(/[^A-Z0-9-]/g, '');
+
+  if (candidate.startsWith('V2-')) {
+    return { ok: false, error: 'That is a v2 code. Enter the resolved CBE FT number (starting with FT).' };
+  }
+
+  // Standard CBE PDF links append 8 account digits after a 12-char FT code -> 20 chars
+  if (/^FT[A-Z0-9]{10}\d{8}$/.test(candidate)) {
+    return { ok: true, ft: candidate.slice(0, 12) };
+  }
+
+  const ftMatch = trimmed.toUpperCase().match(/\b(FT[A-Z0-9]{8,14})\b/);
+  if (ftMatch?.[1]) {
+    if (/^FT[A-Z0-9]{10}\d{8}$/.test(ftMatch[1])) {
+      return { ok: true, ft: ftMatch[1].slice(0, 12) };
+    }
+    return { ok: true, ft: ftMatch[1] };
+  }
+
+  if (/^FT[A-Z0-9]{8,14}$/.test(candidate)) {
+    return { ok: true, ft: candidate };
+  }
+
+  return { ok: false, error: 'Invalid CBE FT format. It must start with FT followed by 8–14 letters/digits.' };
+}
+
+/**
+ * Detect whether a CBE payment still needs an FT reference (either missing ref OR stuck on `v2-`).
+ */
+export function hasUnresolvedCbeFt(payment: {
+  bank: string;
+  category?: string;
+  ftNumber?: string;
+  v2Code?: string;
+  reference?: string;
+  serverResult?: { ref?: string };
+}): boolean {
+  if (!isCbeBank(payment.bank)) return false;
+  if (payment.category === 'alert' || payment.category === 'atm-card') return false;
+  const candidates = [payment.ftNumber, payment.serverResult?.ref, payment.reference];
+  for (const c of candidates) {
+    if (c && /^FT[A-Z0-9]{6,}$/i.test(c.trim())) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
@@ -231,6 +299,7 @@ export function normalizeUsageStatus(raw?: unknown): HuluBetUsageStatus | undefi
   if (v === 'used' || v === 'claimed') return 'Used';
   if (v === 'sent_locked' || v === 'locked') return 'Sent_Locked';
   if (v === 'payout_verified' || v === 'verified') return 'Payout_Verified';
+  if (v === 'audit_only' || v === 'audit') return 'Audit_Only';
   return undefined;
 }
 
@@ -271,13 +340,14 @@ export function normalizeHuluBetServerRecord(raw: unknown): HuluBetNormalizedRec
     return undefined;
   };
 
-  const ref = pickStr(r.ref ?? r.reference);
+  const ref = pickStr(r.ref ?? r.ref_no ?? r.reference);
+  const v2 = pickStr(r.v2 ?? r.v2_code ?? r.v2Code);
   const bank = pickStr(r.bank);
-  const type = pickStr(r.type);
+  const type = pickStr(r.type ?? r.tx_type);
   const amount = pickNum(r.amount);
   const balance = pickNum(r.balance);
   const agent = pickStr(r.agent);
-  const usage = normalizeUsageStatus(r.usage);
+  const usage = normalizeUsageStatus(r.usage ?? r.status);
   const claimedBy = pickStr(r.claimed_by ?? r.claimedBy);
   const claimedTxnId = pickStr(r.claimed_txn_id ?? r.claimedTxnId);
   const reason = pickStr(r.reason);
@@ -290,6 +360,7 @@ export function normalizeHuluBetServerRecord(raw: unknown): HuluBetNormalizedRec
 
   return {
     ...(ref ? { ref } : {}),
+    ...(v2 ? { v2 } : {}),
     ...(bank ? { bank } : {}),
     ...(type ? { type } : {}),
     ...(amount !== undefined ? { amount } : {}),
@@ -313,9 +384,19 @@ export function extractRecentArrayFromPayload(payload: unknown): HuluBetNormaliz
     rawItems = payload;
   } else if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
-    const candidate = obj.items ?? obj.rows ?? obj.transactions ?? obj.records ?? obj.recent ?? obj.data;
-    if (Array.isArray(candidate)) {
-      rawItems = candidate;
+    if (Array.isArray(obj.cbe) || Array.isArray(obj.telebirr)) {
+      const cbeItems = Array.isArray(obj.cbe)
+        ? obj.cbe.map(item => (item && typeof item === 'object' ? { bank: 'CBE', ...(item as Record<string, unknown>) } : item))
+        : [];
+      const tbItems = Array.isArray(obj.telebirr)
+        ? obj.telebirr.map(item => (item && typeof item === 'object' ? { bank: 'Telebirr', ...(item as Record<string, unknown>) } : item))
+        : [];
+      rawItems = [...cbeItems, ...tbItems];
+    } else {
+      const candidate = obj.items ?? obj.rows ?? obj.transactions ?? obj.records ?? obj.recent ?? obj.data;
+      if (Array.isArray(candidate)) {
+        rawItems = candidate;
+      }
     }
   }
   return rawItems
@@ -358,10 +439,10 @@ export function computeHuluBetOverviewStats(payments: PaymentRecord[]): HuluBetO
       } else if (usage === 'Payout_Verified') {
         withdrawalsVerifiedEtb += amt;
         withdrawalsVerifiedCount++;
-      } else if (usage === 'Unused' || usage === 'Sent_Locked') {
+      } else if (usage === 'Unused') {
         pendingUnclaimedCount++;
         pendingUnclaimedEtb += amt;
-      } else if (p.syncStatus === 'pending') {
+      } else if (p.syncStatus === 'pending' && p.type !== 'sent') {
         pendingUnclaimedCount++;
         pendingUnclaimedEtb += amt;
       }

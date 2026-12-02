@@ -11,7 +11,6 @@ import {
   ExternalLink,
   EyeOff,
   Edit2,
-  RotateCcw,
   Tag,
   CreditCard,
   Receipt,
@@ -28,12 +27,24 @@ import {
   ShieldCheck,
   UploadCloud,
   RefreshCw,
+  Zap,
+  Database,
 } from 'lucide-react';
 import { translations } from '../utils/i18n.ts';
 import { getBankBrand, BankBrand } from '../constants/bankBrands.ts';
-import { needsFtRecovery } from '../utils/smsParser.ts';
+import { hasUnresolvedCbeFt } from '../utils/hulubetSync.ts';
 
-export type LedgerStatusFilter = 'all' | 'saved' | 'local' | 'needs-review' | 'sync-error' | 'alert' | 'duplicate';
+export type LedgerStatusFilter =
+  | 'all'
+  | 'unused'
+  | 'used'
+  | 'ft-pending'
+  | 'saved'
+  | 'local'
+  | 'needs-review'
+  | 'sync-error'
+  | 'alert'
+  | 'duplicate';
 
 interface PaymentsListProps {
   payments: PaymentRecord[];
@@ -59,6 +70,29 @@ interface PaymentsListProps {
   onAiParsePayment?: (id: string) => Promise<{ ok: boolean; error?: string }>;
   onRefreshServerStatus?: () => Promise<void>;
   refreshingServerStatus?: boolean;
+  onWakeServer?: (options?: { paymentId?: string; v2OrRef?: string }) => Promise<{
+    ok: boolean;
+    cbeRetried: boolean;
+    refreshedUpdated: number;
+    message: string;
+    needsAdminToken?: boolean;
+  }>;
+  wakingServer?: boolean;
+  onBindManualFt?: (params: {
+    paymentId?: string;
+    v2Code?: string;
+    ftInput: string;
+    adminToken?: string;
+    saveAdminToken?: boolean;
+  }) => Promise<{
+    ok: boolean;
+    savedLocally: boolean;
+    serverSynced: boolean;
+    ft?: string;
+    needsAdminToken?: boolean;
+    message: string;
+    error?: string;
+  }>;
   onCheckTransactionStatus?: (payment: PaymentRecord) => Promise<{ ok: boolean; error?: string }>;
   serverUrlConfigured?: boolean;
   initialStatusFilter?: LedgerStatusFilter;
@@ -78,6 +112,9 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
   onAiParsePayment,
   onRefreshServerStatus,
   refreshingServerStatus = false,
+  onWakeServer,
+  wakingServer = false,
+  onBindManualFt,
   onCheckTransactionStatus,
   serverUrlConfigured = false,
   initialStatusFilter,
@@ -128,6 +165,17 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
   const [ftCandidate, setFtCandidate] = useState<string | null>(null);
   const [savingFt, setSavingFt] = useState(false);
   const [ftSuccessMsg, setFtSuccessMsg] = useState<string | null>(null);
+  const [ftErrorMsg, setFtErrorMsg] = useState<string | null>(null);
+  const [ftNeedsAdminToken, setFtNeedsAdminToken] = useState(false);
+  const [ftAdminToken, setFtAdminToken] = useState('');
+  const [saveAdminTokenPref, setSaveAdminTokenPref] = useState(true);
+
+  const [deskFtInput, setDeskFtInput] = useState('');
+  const [deskFtSaving, setDeskFtSaving] = useState(false);
+  const [deskFtMsg, setDeskFtMsg] = useState<{ type: 'ok' | 'warn'; text: string } | null>(null);
+  const [deskNeedsAdminToken, setDeskNeedsAdminToken] = useState(false);
+  const [deskAdminToken, setDeskAdminToken] = useState('');
+  const [deskShowFtEditor, setDeskShowFtEditor] = useState(false);
 
   const [visibleCount, setVisibleCount] = useState(maxItems || 50);
 
@@ -156,6 +204,9 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
 
   const counts = useMemo(() => {
     let saved = 0;
+    let unused = 0;
+    let used = 0;
+    let ftPending = 0;
     let localOnly = 0;
     let needsReview = 0;
     let syncErrors = 0;
@@ -165,6 +216,10 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
     let sent = 0;
 
     for (const p of payments) {
+      const usage = p.serverResult?.usage;
+      if (usage === 'Unused') unused++;
+      if (usage === 'Used' || usage === 'Payout_Verified') used++;
+      if (hasUnresolvedCbeFt(p)) ftPending++;
       if (p.syncStatus === 'sent' && !p.needsReview) saved++;
       if (p.syncStatus === 'local' || p.syncStatus === 'pending') localOnly++;
       if (p.needsReview) needsReview++;
@@ -174,7 +229,7 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
       if (p.type === 'received' && p.category !== 'alert') received++;
       if (p.type === 'sent' && p.category !== 'alert') sent++;
     }
-    return { saved, localOnly, needsReview, syncErrors, alerts, dupes, received, sent };
+    return { saved, unused, used, ftPending, localOnly, needsReview, syncErrors, alerts, dupes, received, sent };
   }, [payments]);
 
   const handleSetDirection = (dir: 'all' | 'received' | 'sent') => {
@@ -207,6 +262,10 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
         if (selectedCategory === 'alert' && !isItemAlert) return false;
       }
 
+      const usage = p.serverResult?.usage;
+      if (statusFilter === 'unused' && usage !== 'Unused') return false;
+      if (statusFilter === 'used' && usage !== 'Used' && usage !== 'Payout_Verified') return false;
+      if (statusFilter === 'ft-pending' && !hasUnresolvedCbeFt(p)) return false;
       if (statusFilter === 'saved' && (p.syncStatus !== 'sent' || p.needsReview)) return false;
       if (statusFilter === 'local' && p.syncStatus !== 'local' && p.syncStatus !== 'pending') return false;
       if (statusFilter === 'needs-review' && !p.needsReview) return false;
@@ -289,28 +348,34 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
     if (usage === 'Unused') {
       return {
         label: 'Unused',
-        sub: 'waiting for player',
-        pillClass: 'bg-amber-50 text-amber-800 border-amber-200',
+        sub: 'ready to claim',
+        pillClass: 'bg-amber-100 text-amber-900 border-amber-300',
       };
     }
     if (usage === 'Used') {
       return {
-        label: item.serverResult?.claimed_by ? `Used · Claimed by ${item.serverResult.claimed_by}` : 'Used',
+        label: item.serverResult?.claimed_by ? `Used · ${item.serverResult.claimed_by}` : 'Used',
         sub: item.serverResult?.claimed_txn_id ? item.serverResult.claimed_txn_id : undefined,
-        pillClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        pillClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
       };
     }
     if (usage === 'Sent_Locked') {
       return {
-        label: 'Sent_Locked',
-        pillClass: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+        label: 'Sent · Locked',
+        pillClass: 'bg-indigo-100 text-indigo-900 border-indigo-300',
       };
     }
     if (usage === 'Payout_Verified') {
       return {
-        label: 'Payout_Verified',
+        label: 'Used · Payout Verified',
         sub: [item.serverResult?.claimed_txn_id, item.serverResult?.claimed_by].filter(Boolean).join(' · ') || undefined,
-        pillClass: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        pillClass: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+      };
+    }
+    if (usage === 'Audit_Only') {
+      return {
+        label: 'Audit Only',
+        pillClass: 'bg-slate-100 text-slate-700 border-slate-300',
       };
     }
     if (item.category === 'alert' || item.amount === 0) {
@@ -570,6 +635,11 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
     setEditNote(payment.note || '');
     setEditTag(payment.tag || '');
 
+    setDeskFtInput(payment.ftNumber && /^FT/i.test(payment.ftNumber) ? payment.ftNumber : '');
+    setDeskFtMsg(null);
+    setDeskNeedsAdminToken(false);
+    setDeskShowFtEditor(hasUnresolvedCbeFt(payment));
+
     if (onCheckTransactionStatus && payment.reference && !payment.reference.startsWith('SMS-') && serverUrlConfigured) {
       setCheckingModalStatus(true);
       try {
@@ -624,44 +694,117 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
     if (!rawMessage) return null;
     const ftMatch = rawMessage.match(/\b(FT[A-Za-z0-9]{8,16})\b/i);
     if (ftMatch?.[1]) return ftMatch[1].toUpperCase();
-    const v2Match = rawMessage.match(/\b(v2-[A-Za-z0-9_-]+)\b/);
-    if (v2Match?.[1]) return v2Match[1];
     return null;
   };
 
   const handleOpenFtRetry = (p: PaymentRecord) => {
     const candidate = scanForFtCandidate(p.rawMessage);
     setFtCandidate(candidate);
-    setFtInput(candidate || (p.reference && !p.reference.startsWith('SMS-') ? p.reference : ''));
+    setFtInput(
+      candidate ||
+        (p.ftNumber && /^FT/i.test(p.ftNumber)
+          ? p.ftNumber
+          : p.reference && /^FT/i.test(p.reference)
+            ? p.reference
+            : '')
+    );
     setFtRetryPayment(p);
     setFtSuccessMsg(null);
+    setFtErrorMsg(null);
+    setFtNeedsAdminToken(false);
   };
 
   const handleSaveFtAndRetry = async (targetFt: string) => {
-    if (!ftRetryPayment || !onSaveOverride) return;
-    const cleanFt = targetFt.trim();
-    if (!cleanFt) return;
+    if (!ftRetryPayment) return;
+    const cleanInput = targetFt.trim();
+    if (!cleanInput) return;
     setSavingFt(true);
+    setFtErrorMsg(null);
+    setFtSuccessMsg(null);
     try {
-      await onSaveOverride(ftRetryPayment.id, {
-        reference: cleanFt,
-        isHidden: false,
-      });
+      if (onBindManualFt) {
+        const res = await onBindManualFt({
+          paymentId: ftRetryPayment.id,
+          v2Code: ftRetryPayment.v2Code || ftRetryPayment.serverResult?.v2,
+          ftInput: cleanInput,
+          adminToken: ftAdminToken.trim() || undefined,
+          saveAdminToken: saveAdminTokenPref,
+        });
+        if (res.ok) {
+          setFtSuccessMsg(res.message);
+          setTimeout(() => {
+            setFtRetryPayment(null);
+            setFtSuccessMsg(null);
+          }, 1300);
+          return;
+        }
+        if (res.needsAdminToken) {
+          setFtNeedsAdminToken(true);
+        }
+        setFtErrorMsg(res.error || res.message);
+        return;
+      }
+
+      if (onSaveOverride) {
+        await onSaveOverride(ftRetryPayment.id, {
+          counterparty: ftRetryPayment.counterparty,
+          direction: ftRetryPayment.type,
+          note: ftRetryPayment.note,
+          tag: ftRetryPayment.tag,
+          reference: cleanInput.toUpperCase(),
+          isHidden: false,
+        });
+      }
       if (onSyncPayment && settings.serverUrl?.trim()) {
         await onSyncPayment(ftRetryPayment.id);
       } else {
         await onRetrySinglePayment(ftRetryPayment);
       }
-      setFtSuccessMsg(`Saved FT ${cleanFt}`);
+      setFtSuccessMsg(`Saved FT ${cleanInput.toUpperCase()}`);
       setTimeout(() => {
         setFtRetryPayment(null);
         setFtSuccessMsg(null);
       }, 1200);
-    } catch {
-      setFtSuccessMsg('Saved locally');
-      setTimeout(() => setFtRetryPayment(null), 1200);
     } finally {
       setSavingFt(false);
+    }
+  };
+
+  const handleDeskSaveFt = async () => {
+    if (!selectedPayment || !deskFtInput.trim()) return;
+    setDeskFtSaving(true);
+    setDeskFtMsg(null);
+    try {
+      if (onBindManualFt) {
+        const res = await onBindManualFt({
+          paymentId: selectedPayment.id,
+          v2Code: selectedPayment.v2Code || selectedPayment.serverResult?.v2,
+          ftInput: deskFtInput.trim(),
+          adminToken: deskAdminToken.trim() || undefined,
+          saveAdminToken: true,
+        });
+        if (res.ok) {
+          setDeskFtMsg({ type: 'ok', text: res.message });
+          setDeskNeedsAdminToken(false);
+          setDeskShowFtEditor(false);
+        } else {
+          if (res.needsAdminToken) setDeskNeedsAdminToken(true);
+          setDeskFtMsg({ type: 'warn', text: res.error || res.message });
+        }
+      } else if (onSaveOverride) {
+        const cleanFt = deskFtInput.trim().toUpperCase();
+        await onSaveOverride(selectedPayment.id, {
+          counterparty: selectedPayment.counterparty,
+          direction: selectedPayment.type,
+          note: selectedPayment.note,
+          tag: selectedPayment.tag,
+          reference: cleanFt,
+          isHidden: false,
+        });
+        setDeskFtMsg({ type: 'ok', text: `Saved ${cleanFt} locally.` });
+      }
+    } finally {
+      setDeskFtSaving(false);
     }
   };
 
@@ -714,6 +857,9 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
 
   const statusTabs: { id: LedgerStatusFilter; label: string; count?: number }[] = [
     { id: 'all', label: isAm ? 'ሁሉም' : 'All Status' },
+    { id: 'unused', label: 'Unused', count: counts.unused },
+    { id: 'used', label: 'Used', count: counts.used },
+    ...(counts.ftPending > 0 ? [{ id: 'ft-pending' as const, label: 'FT Pending', count: counts.ftPending }] : []),
     ...(counts.needsReview > 0 ? [{ id: 'needs-review' as const, label: 'Needs review', count: counts.needsReview }] : []),
     { id: 'saved', label: isAm ? 'የተላኩ' : 'Synced', count: counts.saved },
     { id: 'local', label: isAm ? 'በስልክ' : 'Local Only', count: counts.localOnly },
@@ -751,6 +897,22 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onWakeServer && serverUrlConfigured && (
+            <button
+              type="button"
+              disabled={wakingServer || refreshingServerStatus}
+              onClick={async () => {
+                const res = await onWakeServer();
+                showToast(res.ok ? 'ok' : 'warn', res.message);
+              }}
+              className="min-h-[34px] px-2.5 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900 hover:bg-amber-100 flex items-center gap-1 whitespace-nowrap shrink-0 disabled:opacity-50"
+              title="Wake server and retry CBE FT queue"
+            >
+              <Zap size={13} className={wakingServer ? 'animate-pulse' : ''} />
+              <span className="hidden sm:inline">{wakingServer ? 'Waking...' : 'Wake'}</span>
+            </button>
+          )}
+
           {onRefreshServerStatus && (
             <button
               type="button"
@@ -888,28 +1050,35 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
 
       {/* Secondary Status Filter Strip */}
       <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar py-0.5">
-        {statusTabs.map(st => (
-          <button
-            key={st.id}
-            type="button"
-            onClick={() => {
-              setStatusFilter(st.id);
-              setVisibleCount(maxItems || 50);
-            }}
-            className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${
-              statusFilter === st.id
-                ? st.id === 'needs-review'
-                  ? 'bg-amber-700 text-white border-amber-700'
-                  : 'bg-slate-900 text-white border-slate-900'
-                : st.id === 'needs-review'
-                  ? 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100'
-                  : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
-            }`}
-          >
-            {st.label}
-            {st.count !== undefined ? ` (${st.count})` : ''}
-          </button>
-        ))}
+        {statusTabs.map(st => {
+          const isSelectedTab = statusFilter === st.id;
+          let tabClass = 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50';
+          if (isSelectedTab) {
+            if (st.id === 'unused' || st.id === 'needs-review') tabClass = 'bg-amber-700 text-white border-amber-700';
+            else if (st.id === 'used') tabClass = 'bg-[#0F4C3A] text-white border-[#0F4C3A]';
+            else if (st.id === 'ft-pending') tabClass = 'bg-indigo-700 text-white border-indigo-700';
+            else tabClass = 'bg-slate-900 text-white border-slate-900';
+          } else {
+            if (st.id === 'unused' && (st.count || 0) > 0) tabClass = 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100';
+            else if (st.id === 'used' && (st.count || 0) > 0) tabClass = 'bg-emerald-50 text-emerald-900 border-emerald-300 hover:bg-emerald-100';
+            else if (st.id === 'ft-pending') tabClass = 'bg-indigo-50 text-indigo-900 border-indigo-300 hover:bg-indigo-100';
+            else if (st.id === 'needs-review') tabClass = 'bg-amber-50 text-amber-900 border-amber-300 hover:bg-amber-100';
+          }
+          return (
+            <button
+              key={st.id}
+              type="button"
+              onClick={() => {
+                setStatusFilter(st.id);
+                setVisibleCount(maxItems || 50);
+              }}
+              className={`min-h-[32px] px-2.5 py-1 rounded-lg border text-xs font-medium whitespace-nowrap shrink-0 transition-colors ${tabClass}`}
+            >
+              {st.label}
+              {st.count !== undefined ? ` (${st.count})` : ''}
+            </button>
+          );
+        })}
       </div>
 
       {/* Category Filter Strip */}
@@ -1077,7 +1246,7 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
           const isSelected = selectedIds.has(item.id);
           const pillMeta = getHuluBetPill(item);
           const agentLabel = item.serverResult?.agent || (item.syncStatus === 'sent' ? settings.deviceLabel : undefined);
-          const showFtRetry = needsFtRecovery(item);
+          const showFtRetry = hasUnresolvedCbeFt(item);
           const showAiExtract =
             Boolean(onAiParsePayment) &&
             settings.aiEnabled !== false &&
@@ -1122,7 +1291,7 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
                 )}
 
                 <div className="min-w-0 flex-1 space-y-1">
-                  {/* Top Badge Strip: IN/OUT + Bank + Owner/Agent */}
+                  {/* Top Badge Strip: IN/OUT + Bank + Owner/Agent + FT Pending */}
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {!isAlert && (isReceived || isSent) && (
                       <span
@@ -1141,6 +1310,11 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
                     {agentLabel && (
                       <span className="px-1.5 py-0.5 rounded bg-slate-100 border border-slate-200 text-[10px] font-semibold text-slate-700">
                         {agentLabel}
+                      </span>
+                    )}
+                    {showFtRetry && (
+                      <span className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-200 text-[10px] font-semibold text-indigo-800">
+                        FT Pending
                       </span>
                     )}
                   </div>
@@ -1225,10 +1399,10 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
                         <button
                           type="button"
                           onClick={() => handleOpenFtRetry(item)}
-                          className="inline-flex items-center gap-1 font-semibold text-amber-800 hover:underline whitespace-nowrap"
+                          className="inline-flex items-center gap-1 font-semibold text-indigo-800 hover:underline whitespace-nowrap"
                         >
-                          <RotateCcw size={11} />
-                          <span>Retry FT</span>
+                          <Database size={11} />
+                          <span>{item.v2Code ? 'Add FT -> DB' : 'Retry FT'}</span>
                         </button>
                       )}
 
@@ -1428,13 +1602,13 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
         </div>
       )}
 
-      {/* CBE FT Recovery Modal */}
+      {/* CBE FT -> Database Recovery Modal */}
       {ftRetryPayment && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-sm rounded-2xl p-5 border border-slate-200 shadow-xl space-y-3.5">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <h3 className="font-display text-sm font-semibold text-slate-900">
-                {isAm ? 'የCBE FT ቁጥር ማስገቢያ' : 'Recover CBE FT Reference'}
+                {isAm ? 'CBE FT ወደ Database ማስገቢያ' : 'Save CBE FT to Database'}
               </h3>
               <button type="button" onClick={() => setFtRetryPayment(null)} className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500">
                 <X size={15} />
@@ -1447,8 +1621,16 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
               </div>
             )}
 
+            {ftErrorMsg && (
+              <div className="bg-amber-50 border border-amber-200 text-amber-900 p-2.5 rounded-xl text-xs font-semibold">
+                {ftErrorMsg}
+              </div>
+            )}
+
             <p className="text-xs text-slate-600">
-              Only CBE transfers use FT / v2 codes. Paste or confirm the CBE FT reference below:
+              {ftRetryPayment.v2Code
+                ? `Bind the resolved FT reference for ${ftRetryPayment.v2Code} into both Ak Finance and the HuluBet server database.`
+                : 'Paste the CBE FT reference or apps.cbe.com.et receipt URL to save locally and update HuluBet:'}
             </p>
 
             {ftCandidate && (
@@ -1471,10 +1653,34 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
               type="text"
               autoFocus
               value={ftInput}
-              onChange={e => setFtInput(e.target.value.toUpperCase())}
-              placeholder="e.g. FT2630981120"
+              onChange={e => setFtInput(e.target.value)}
+              placeholder="FT26331V9Y3K or https://apps.cbe.com.et:100/?id=FT..."
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono font-bold focus:outline-none focus:border-[#0F4C3A]"
             />
+
+            {ftNeedsAdminToken && (
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-2.5 space-y-2">
+                <label className="text-[11px] font-semibold text-slate-700 block">
+                  Owner SECRET_TOKEN (required to write FT directly to DB from Agent phone)
+                </label>
+                <input
+                  type="password"
+                  value={ftAdminToken}
+                  onChange={e => setFtAdminToken(e.target.value)}
+                  placeholder="Enter Owner SECRET_TOKEN..."
+                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 text-xs font-mono bg-white"
+                />
+                <label className="flex items-center gap-2 text-[11px] text-slate-600 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={saveAdminTokenPref}
+                    onChange={e => setSaveAdminTokenPref(e.target.checked)}
+                    className="rounded text-[#0F4C3A]"
+                  />
+                  <span>Remember Owner token on this device</span>
+                </label>
+              </div>
+            )}
 
             <div className="bg-slate-900 text-slate-200 p-2.5 rounded-xl font-mono text-[11px] max-h-24 overflow-y-auto break-words">
               {ftRetryPayment.rawMessage}
@@ -1490,7 +1696,7 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
                 onClick={() => handleSaveFtAndRetry(ftInput)}
                 className="flex-2 py-2 rounded-xl bg-[#0F4C3A] text-white text-xs font-semibold disabled:opacity-50"
               >
-                {savingFt ? 'Saving...' : 'Save FT & Sync'}
+                {savingFt ? 'Saving to DB...' : 'Save FT to DB'}
               </button>
             </div>
           </div>
@@ -1671,14 +1877,14 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
                             <span>{copiedRef ? 'Copied' : 'Copy Ref'}</span>
                           </button>
                         )}
-                        {needsFtRecovery(selectedPayment) && (
+                        {hasUnresolvedCbeFt(selectedPayment) && (
                           <button
                             type="button"
-                            onClick={() => handleOpenFtRetry(selectedPayment)}
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-amber-800 hover:underline"
+                            onClick={() => setDeskShowFtEditor(v => !v)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold text-indigo-800 hover:underline"
                           >
-                            <RotateCcw size={11} />
-                            <span>Retry FT</span>
+                            <Database size={11} />
+                            <span>{deskShowFtEditor ? 'Hide FT Input' : 'Enter FT -> DB'}</span>
                           </button>
                         )}
                       </div>
@@ -1793,23 +1999,111 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
                   </button>
                 </div>
 
-                {onCheckTransactionStatus && selectedPayment.reference && !selectedPayment.reference.startsWith('SMS-') && serverUrlConfigured && (
-                  <button
-                    type="button"
-                    disabled={checkingModalStatus}
-                    onClick={async () => {
-                      setCheckingModalStatus(true);
-                      try {
-                        await onCheckTransactionStatus(selectedPayment);
-                      } finally {
-                        setCheckingModalStatus(false);
-                      }
-                    }}
-                    className="w-full min-h-[38px] py-2 rounded-xl border border-emerald-200 bg-emerald-50/70 text-[#0F4C3A] text-xs font-semibold hover:bg-emerald-100 flex items-center justify-center gap-1.5 disabled:opacity-50"
-                  >
-                    <RefreshCw size={13} className={checkingModalStatus ? 'animate-spin' : ''} />
-                    <span>{checkingModalStatus ? 'Checking /api/check...' : 'Re-check Live Server Status (/api/check)'}</span>
-                  </button>
+                {(onCheckTransactionStatus || onWakeServer) && selectedPayment.reference && !selectedPayment.reference.startsWith('SMS-') && serverUrlConfigured && (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    {onWakeServer && (
+                      <button
+                        type="button"
+                        disabled={wakingServer || checkingModalStatus}
+                        onClick={async () => {
+                          setCheckingModalStatus(true);
+                          try {
+                            const res = await onWakeServer({
+                              paymentId: selectedPayment.id,
+                              v2OrRef: selectedPayment.v2Code || selectedPayment.serverResult?.v2 || selectedPayment.reference,
+                            });
+                            showToast(res.ok ? 'ok' : 'warn', res.message);
+                          } finally {
+                            setCheckingModalStatus(false);
+                          }
+                        }}
+                        className="min-h-[38px] py-2 px-3 rounded-xl border border-amber-300 bg-amber-50 text-amber-900 text-xs font-semibold hover:bg-amber-100 flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        <Zap size={13} className={wakingServer ? 'animate-pulse' : ''} />
+                        <span>{wakingServer ? 'Waking Server...' : 'Wake & Retry FT'}</span>
+                      </button>
+                    )}
+
+                    {onCheckTransactionStatus && (
+                      <button
+                        type="button"
+                        disabled={checkingModalStatus}
+                        onClick={async () => {
+                          setCheckingModalStatus(true);
+                          try {
+                            await onCheckTransactionStatus(selectedPayment);
+                          } finally {
+                            setCheckingModalStatus(false);
+                          }
+                        }}
+                        className="min-h-[38px] py-2 px-3 rounded-xl border border-emerald-200 bg-emerald-50/70 text-[#0F4C3A] text-xs font-semibold hover:bg-emerald-100 flex items-center justify-center gap-1.5 disabled:opacity-50"
+                      >
+                        <RefreshCw size={13} className={checkingModalStatus ? 'animate-spin' : ''} />
+                        <span>{checkingModalStatus ? 'Checking...' : 'Check /api/check'}</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Special Solution: Direct Manual CBE FT Entry -> HuluBet Postgres Database */}
+                {(deskShowFtEditor || hasUnresolvedCbeFt(selectedPayment)) && (
+                  <div className="bg-indigo-50/70 border border-indigo-200 rounded-xl p-3.5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-bold text-indigo-950">
+                        <Database size={13} className="text-indigo-700" />
+                        <span>{isAm ? 'CBE FT ወደ Database አስገባ' : 'Manual CBE FT -> Server Database'}</span>
+                      </div>
+                      {(selectedPayment.v2Code || selectedPayment.serverResult?.v2) && (
+                        <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-white border border-indigo-200 text-indigo-800 truncate max-w-[140px]">
+                          {selectedPayment.v2Code || selectedPayment.serverResult?.v2}
+                        </span>
+                      )}
+                    </div>
+
+                    <p className="text-[11px] text-indigo-900/80 leading-snug">
+                      If CBE receipt lookup is stuck on <span className="font-mono font-semibold">v2-</span>, paste the <span className="font-mono font-semibold">FT...</span> reference (or <span className="font-mono">apps.cbe.com.et</span> link) to update Ak Finance &amp; HuluBet DB immediately.
+                    </p>
+
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={deskFtInput}
+                        onChange={e => setDeskFtInput(e.target.value)}
+                        placeholder="FT26331V9Y3K"
+                        className="flex-1 min-w-0 px-3 py-2 rounded-lg border border-indigo-200 bg-white text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-indigo-500"
+                      />
+                      <button
+                        type="button"
+                        disabled={deskFtSaving || !deskFtInput.trim()}
+                        onClick={handleDeskSaveFt}
+                        className="px-3 py-2 rounded-lg bg-[#0F4C3A] text-white text-xs font-semibold hover:bg-[#0B3B2E] disabled:opacity-50 whitespace-nowrap shrink-0"
+                      >
+                        {deskFtSaving ? 'Saving...' : 'Save FT to DB'}
+                      </button>
+                    </div>
+
+                    {deskNeedsAdminToken && (
+                      <input
+                        type="password"
+                        value={deskAdminToken}
+                        onChange={e => setDeskAdminToken(e.target.value)}
+                        placeholder="Paste Owner SECRET_TOKEN to write to DB..."
+                        className="w-full px-3 py-1.5 rounded-lg border border-amber-300 bg-white text-xs font-mono"
+                      />
+                    )}
+
+                    {deskFtMsg && (
+                      <div
+                        className={`px-2.5 py-1.5 rounded-lg border text-[11px] font-semibold ${
+                          deskFtMsg.type === 'ok'
+                            ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
+                            : 'bg-amber-50 border-amber-200 text-amber-900'
+                        }`}
+                      >
+                        {deskFtMsg.text}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 {onAiParsePayment && settings.aiEnabled !== false && (

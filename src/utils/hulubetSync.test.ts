@@ -11,6 +11,9 @@ import {
   extractRecentArrayFromPayload,
   computeHuluBetOverviewStats,
   isInvalidHealthcheckSyncResult,
+  normalizeUsageStatus,
+  normalizeManualFtInput,
+  hasUnresolvedCbeFt,
 } from './hulubetSync.ts';
 import type { PaymentRecord } from '../types/index.ts';
 
@@ -27,6 +30,45 @@ test('resolveHuluBetEndpointUrl normalizes base URL and path overrides cleanly',
     resolveHuluBetEndpointUrl('https://verifiy-server.app.aletcloud.com/', '/api/check'),
     'https://verifiy-server.app.aletcloud.com/api/check'
   );
+  assert.equal(
+    resolveHuluBetEndpointUrl('https://verifiy-server.app.aletcloud.com/webhook/sms', '/api/cbe/retry'),
+    'https://verifiy-server.app.aletcloud.com/api/cbe/retry'
+  );
+  assert.equal(
+    resolveHuluBetEndpointUrl('https://verifiy-server.app.aletcloud.com/api/cbe/retry', '/api/cbe/resolve'),
+    'https://verifiy-server.app.aletcloud.com/api/cbe/resolve'
+  );
+});
+
+test('normalizeUsageStatus handles Used, Unused, Sent_Locked, Payout_Verified, and Audit_Only', () => {
+  assert.equal(normalizeUsageStatus('Unused'), 'Unused');
+  assert.equal(normalizeUsageStatus('Used'), 'Used');
+  assert.equal(normalizeUsageStatus('Sent_Locked'), 'Sent_Locked');
+  assert.equal(normalizeUsageStatus('Payout_Verified'), 'Payout_Verified');
+  assert.equal(normalizeUsageStatus('Audit_Only'), 'Audit_Only');
+});
+
+test('normalizeManualFtInput extracts and validates CBE FT references and receipt links', () => {
+  assert.deepEqual(normalizeManualFtInput('ft26331v9y3k'), { ok: true, ft: 'FT26331V9Y3K' });
+  assert.deepEqual(
+    normalizeManualFtInput('https://apps.cbe.com.et:100/?id=FT26331V9Y3K12345678'),
+    { ok: true, ft: 'FT26331V9Y3K' }
+  );
+  assert.equal(normalizeManualFtInput('v2-hfHCx0nk8Ga0kn9oXgZg').ok, false);
+  assert.equal(normalizeManualFtInput('12345').ok, false);
+});
+
+test('hasUnresolvedCbeFt detects CBE rows stuck on v2- or missing FT while ignoring Telebirr and resolved FTs', () => {
+  assert.equal(
+    hasUnresolvedCbeFt({ bank: 'CBE', category: 'transfer', v2Code: 'v2-hfHCx0nk8Ga0kn9oXgZg', reference: 'v2-hfHCx0nk8Ga0kn9oXgZg' }),
+    true
+  );
+  assert.equal(
+    hasUnresolvedCbeFt({ bank: 'CBE', category: 'received', v2Code: 'v2-abc', reference: 'v2-abc', serverResult: { ref: 'FT26331V9Y3K' } }),
+    false
+  );
+  assert.equal(hasUnresolvedCbeFt({ bank: 'CBE', category: 'atm-card', reference: 'SMS-1' }), false);
+  assert.equal(hasUnresolvedCbeFt({ bank: 'Telebirr', category: 'received', reference: 'DK06LG3250' }), false);
 });
 
 test('isTelebirrOrCbeSms matches both incoming and outgoing Telebirr (127) and CBE messages', () => {
@@ -218,6 +260,24 @@ test('computeHuluBetOverviewStats aggregates claimed deposits, verified withdraw
       retryCount: 2,
       source: 'sms',
     },
+    {
+      id: '6',
+      senderAddress: 'CBE',
+      bank: 'CBE',
+      type: 'sent',
+      category: 'transfer',
+      amount: 250,
+      currency: 'ETB',
+      counterparty: 'Meron',
+      reference: 'v2-locked',
+      rawMessage: 'r6',
+      timestamp: 400,
+      date: '',
+      syncStatus: 'sent',
+      retryCount: 0,
+      source: 'sms',
+      serverResult: { smsId: '6', httpCode: 200, status: 'Saved', usage: 'Sent_Locked', at: 400 },
+    },
   ];
 
   const stats = computeHuluBetOverviewStats(sample);
@@ -258,4 +318,37 @@ test('isInvalidHealthcheckSyncResult flags sent rows whose server reply was root
     }),
     false
   );
+});
+
+test('extractRecentArrayFromPayload and normalizeHuluBetServerRecord handle { cbe, telebirr } with ref_no and v2_code', () => {
+  const recent = extractRecentArrayFromPayload({
+    status: 'OK',
+    cbe: [
+      {
+        ref_no: 'FT26331V9Y3K',
+        v2_code: 'v2-hfHCxOlTBRFm8JKu3ToC',
+        tx_type: 'Received',
+        amount: '50.00',
+        status: 'Used',
+        agent: 'Owner',
+      },
+    ],
+    telebirr: [
+      {
+        ref_no: 'DKS1S3RDZF',
+        tx_type: 'Transferred',
+        amount: '100.00',
+        status: 'Sent_Locked',
+        agent: 'Owner',
+      },
+    ],
+  });
+  assert.equal(recent.length, 2);
+  assert.equal(recent[0].bank, 'CBE');
+  assert.equal(recent[0].ref, 'FT26331V9Y3K');
+  assert.equal(recent[0].v2, 'v2-hfHCxOlTBRFm8JKu3ToC');
+  assert.equal(recent[0].usage, 'Used');
+  assert.equal(recent[1].bank, 'Telebirr');
+  assert.equal(recent[1].ref, 'DKS1S3RDZF');
+  assert.equal(recent[1].usage, 'Sent_Locked');
 });

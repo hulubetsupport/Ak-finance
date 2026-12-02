@@ -29,7 +29,7 @@ export interface ServerResultRecord {
   amount?: number;
   balance?: number;
   agent?: string;
-  usage?: 'Unused' | 'Used' | 'Sent_Locked' | 'Payout_Verified';
+  usage?: 'Unused' | 'Used' | 'Sent_Locked' | 'Payout_Verified' | 'Audit_Only';
   claimed_by?: string;
   claimed_txn_id?: string;
   needsReview?: boolean;

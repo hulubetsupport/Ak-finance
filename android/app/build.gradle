@@ -13,7 +13,7 @@ android {
             ? project.property("versionCode").toString().toInteger()
             : ((ciRun != null && ciRun.isInteger()) ? (ciRun.toInteger() + 10) : 10)
         versionCode resolvedVersionCode
-        versionName "1.1.1"
+        versionName "1.1.2"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
             ignoreAssetsPattern = '!.svn:!.git:!.ds_store:!*.scc:.*:!CVS:!thumbs.db:!picasa.ini:!*~'

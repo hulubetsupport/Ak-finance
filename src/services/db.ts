@@ -27,6 +27,7 @@ import {
 import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import {
   DEFAULT_HULUBET_SERVER_URL,
+  normalizeDefaultHuluBetUrl,
   resolveHuluBetEndpointUrl,
   isTelebirrOrCbeSms,
   classifyHuluBetWebhookResponse,
@@ -194,7 +195,7 @@ class DatabaseService {
     const defaultLabel = deviceRole === 'owner' ? 'Owner' : 'Agent 1';
 
     return {
-      serverUrl: native.url || DEFAULT_HULUBET_SERVER_URL,
+      serverUrl: normalizeDefaultHuluBetUrl(native.url),
       secretKey: activeToken,
       httpMethod: 'GET',
       retryIntervalSeconds: native.interval,

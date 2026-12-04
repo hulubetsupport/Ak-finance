@@ -3,6 +3,7 @@
  * Bridges Capacitor Web layer with native Android SharedPreferences, SQLite (ejeta.db), and local browser storage
  */
 import { normalizeEpochTimestamp } from './csvImport.ts';
+import { DEFAULT_HULUBET_SERVER_URL, normalizeDefaultHuluBetUrl } from './hulubetSync.ts';
 
 export interface NativeSettings {
   url: string;
@@ -77,7 +78,7 @@ const DEFAULT_SENDERS_CSV =
   'CBE,127,Telebirr,AwashBank,Awash,Dashen,DashenBank,BOA,Abyssinia,Zemen,Siinqee,eBirr,ZamZam,Bunna,Wegagen,CBEBirr,M-PESA,AbayBank,NibBank,Hibret,CoopBank,Tsedey';
 
 const DEFAULT_SETTINGS: NativeSettings = {
-  url: 'https://verifiy-server.app.aletcloud.com',
+  url: DEFAULT_HULUBET_SERVER_URL,
   token: '',
   method: 'GET',
   interval: 15,
@@ -91,7 +92,7 @@ export const getNativeSettings = async (): Promise<NativeSettings> => {
       const raw = (window as any).AndroidBridge.getSettings();
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       return {
-        url: parsed.url || '',
+        url: normalizeDefaultHuluBetUrl(parsed.url),
         token: parsed.token || '',
         method: parsed.method === 'POST' ? 'POST' : 'GET',
         interval: Number(parsed.interval) || 15,
@@ -105,7 +106,14 @@ export const getNativeSettings = async (): Promise<NativeSettings> => {
 
   try {
     const raw = localStorage.getItem(WEB_STORAGE_KEYS.SETTINGS);
-    if (raw) return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) };
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      return {
+        ...DEFAULT_SETTINGS,
+        ...parsed,
+        url: normalizeDefaultHuluBetUrl(parsed?.url),
+      };
+    }
   } catch {}
   return DEFAULT_SETTINGS;
 };

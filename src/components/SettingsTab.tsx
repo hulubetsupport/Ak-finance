@@ -23,7 +23,7 @@ import {
   PAID_GEMINI_MODEL_IDS,
   resolveAllowedAiModel,
 } from '../constants/aiModels.ts';
-import { DEFAULT_HULUBET_SERVER_URL } from '../utils/hulubetSync.ts';
+import { DEFAULT_HULUBET_SERVER_URL, normalizeDefaultHuluBetUrl } from '../utils/hulubetSync.ts';
 import { translations } from '../utils/i18n.ts';
 import { db } from '../services/db.ts';
 import {
@@ -87,7 +87,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         const draftRole: DeviceRoleType = parsed.deviceRole === 'agent' ? 'agent' : initialRole;
         const draftRoleTokens = parsed.roleTokens || initialRoleTokens;
         return {
-          serverUrl: parsed.serverUrl || settings.serverUrl || DEFAULT_HULUBET_SERVER_URL,
+          serverUrl: normalizeDefaultHuluBetUrl(parsed.serverUrl || settings.serverUrl),
           secretKey: parsed.secretKey ?? draftRoleTokens[draftRole] ?? settings.secretKey ?? '',
           mode: parsed.mode ?? settings.mode,
           deviceRole: draftRole,
@@ -103,7 +103,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       }
     } catch {}
     return {
-      serverUrl: settings.serverUrl || DEFAULT_HULUBET_SERVER_URL,
+      serverUrl: normalizeDefaultHuluBetUrl(settings.serverUrl),
       secretKey: settings.secretKey || initialRoleTokens[initialRole] || '',
       mode: settings.mode,
       deviceRole: initialRole,
@@ -150,7 +150,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       const role: DeviceRoleType = settings.deviceRole === 'agent' ? 'agent' : 'owner';
       setFormData(prev => ({
         ...prev,
-        serverUrl: settings.serverUrl || DEFAULT_HULUBET_SERVER_URL,
+        serverUrl: normalizeDefaultHuluBetUrl(settings.serverUrl),
         secretKey: settings.secretKey,
         mode: settings.mode,
         deviceRole: role,
@@ -515,19 +515,40 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </div>
 
             {formData.deviceRole === 'agent' && (
-              <div className="space-y-1">
-                <label htmlFor="settings-device-label" className="text-[11px] font-semibold text-slate-600 block">
-                  Custom Agent Label
-                </label>
+              <div className="space-y-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <label htmlFor="settings-device-label" className="text-[11px] font-semibold text-slate-600">
+                    Custom Agent Label
+                  </label>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {['Agent 1', 'Agent 2', 'Agent 3'].map(preset => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => handleFieldChange('deviceLabel', preset)}
+                        className={`px-2 py-1 rounded-md border text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                          formData.deviceLabel === preset
+                            ? 'bg-[#0F4C3A] border-[#0F4C3A] text-white'
+                            : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                        }`}
+                      >
+                        {preset}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <input
                   id="settings-device-label"
                   type="text"
                   value={formData.deviceLabel}
                   onChange={e => handleFieldChange('deviceLabel', e.target.value)}
                   onBlur={handleBlur}
-                  placeholder="e.g. Agent 1"
+                  placeholder="e.g. Agent 2"
                   className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-900 focus:outline-none focus:border-[#0F4C3A]"
                 />
+                <p className="text-[11px] text-slate-500">
+                  Each agent phone needs its own separate token created on the HuluBet server.
+                </p>
               </div>
             )}
           </div>

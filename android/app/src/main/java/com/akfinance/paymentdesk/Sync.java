@@ -19,6 +19,7 @@ import org.json.JSONObject;
 
 public class Sync {
     private static final Object LOCK = new Object();
+    private static final String DEFAULT_SERVER_URL = "https://verifiy-server.app.aletcloud.com/webhook/sms";
 
     public static SharedPreferences p(Context c) {
         return c.getSharedPreferences("ejeta", Context.MODE_PRIVATE);
@@ -93,7 +94,9 @@ public class Sync {
     }
 
     public static SendResult send(SharedPreferences sp, String sender, String body) throws Exception {
-        String url = resolveWebhookUrl(sp.getString("url", ""));
+        String rawUrl = sp.getString("url", "").trim();
+        if (rawUrl.isEmpty()) rawUrl = DEFAULT_SERVER_URL;
+        String url = resolveWebhookUrl(rawUrl);
         if (url.isEmpty()) throw new IllegalStateException("Server URL not configured");
         String qs = "token=" + enc(sp.getString("token", "").trim()) + "&sender=" + enc(sender) + "&message=" + enc(body);
         HttpURLConnection h = (HttpURLConnection) new URL(url + (url.contains("?") ? "&" : "?") + qs).openConnection();
@@ -121,7 +124,9 @@ public class Sync {
     public static int run(Context c) {
         synchronized (LOCK) {
             SharedPreferences sp = p(c);
-            if (!isServer(c) || sp.getString("url", "").trim().isEmpty()) return pending(c);
+            String configuredUrl = sp.getString("url", "").trim();
+            String configuredToken = sp.getString("token", "").trim();
+            if (!isServer(c) || (configuredUrl.isEmpty() && configuredToken.isEmpty())) return pending(c);
             SQLiteDatabase db = Db.get(c).getWritableDatabase();
             Cursor q = db.rawQuery("SELECT id,sender,body FROM sms WHERE status IN ('pending','failed') ORDER BY id LIMIT 50", null);
             List<Object[]> rows = new ArrayList<>();

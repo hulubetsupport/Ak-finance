@@ -16,7 +16,6 @@ import android.provider.Settings;
 import android.view.View;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebSettings;
-import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
@@ -35,10 +34,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
-        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO);
         super.onCreate(savedInstanceState);
-        getApplication().setTheme(com.akfinance.paymentdesk.R.style.AppTheme_NoActionBar);
-        setTheme(com.akfinance.paymentdesk.R.style.AppTheme_NoActionBar);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         requestRequiredPermissions();
         startKeepAliveService();
@@ -48,7 +44,6 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
-        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO);
         WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         setupJavascriptBridge();
     }
@@ -97,9 +92,11 @@ public class MainActivity extends BridgeActivity {
             android.webkit.WebView webView = getBridge().getWebView();
             webView.setBackgroundColor(bgColor);
             webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
-                WebSettings webSettings = webView.getSettings();
-                if (webSettings != null) {
+            WebSettings webSettings = webView.getSettings();
+            if (webSettings != null) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    webSettings.setAlgorithmicDarkeningAllowed(false);
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     webSettings.setForceDark(WebSettings.FORCE_DARK_OFF);
                 }
             }
@@ -169,7 +166,14 @@ public class MainActivity extends BridgeActivity {
             try {
                 SharedPreferences sp = Sync.p(activity);
                 JSONObject obj = new JSONObject();
-                obj.put("url", sp.getString("url", ""));
+                String savedUrl = sp.getString("url", "");
+                String cleanSaved = savedUrl != null ? savedUrl.trim() : "";
+                if (cleanSaved.isEmpty()
+                        || "https://verifiy-server.app.aletcloud.com".equalsIgnoreCase(cleanSaved)
+                        || "https://verifiy-server.app.aletcloud.com/".equalsIgnoreCase(cleanSaved)) {
+                    cleanSaved = "https://verifiy-server.app.aletcloud.com/webhook/sms";
+                }
+                obj.put("url", cleanSaved);
                 obj.put("token", sp.getString("token", ""));
                 obj.put("method", sp.getString("method", "GET"));
                 obj.put("interval", sp.getInt("interval", 15));

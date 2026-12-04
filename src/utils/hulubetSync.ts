@@ -1,7 +1,24 @@
 import type { PaymentRecord } from '../types/index.ts';
 import { isCbeBank, parseBankSms } from './smsParser.ts';
 
-export const DEFAULT_HULUBET_SERVER_URL = 'https://verifiy-server.app.aletcloud.com';
+export const DEFAULT_HULUBET_SERVER_URL = 'https://verifiy-server.app.aletcloud.com/webhook/sms';
+
+export function normalizeDefaultHuluBetUrl(rawUrl?: string | null): string {
+  const clean = (rawUrl || '').trim();
+  if (!clean) return DEFAULT_HULUBET_SERVER_URL;
+  try {
+    const parsed = new URL(clean);
+    if (
+      parsed.origin.toLowerCase() === 'https://verifiy-server.app.aletcloud.com' &&
+      (parsed.pathname === '' || parsed.pathname === '/')
+    ) {
+      return DEFAULT_HULUBET_SERVER_URL;
+    }
+  } catch {
+    // Preserve custom user draft
+  }
+  return clean;
+}
 
 export type DeviceRole = 'owner' | 'agent';
 

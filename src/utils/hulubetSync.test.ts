@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_HULUBET_SERVER_URL,
+  normalizeDefaultHuluBetUrl,
   resolveHuluBetEndpointUrl,
   isTelebirrOrCbeSms,
   classifyHuluBetWebhookResponse,
@@ -17,10 +18,22 @@ import {
 } from './hulubetSync.ts';
 import type { PaymentRecord } from '../types/index.ts';
 
+test('DEFAULT_HULUBET_SERVER_URL uses /webhook/sms and normalizes legacy bare URLs', () => {
+  assert.equal(DEFAULT_HULUBET_SERVER_URL, 'https://verifiy-server.app.aletcloud.com/webhook/sms');
+  assert.equal(normalizeDefaultHuluBetUrl(''), DEFAULT_HULUBET_SERVER_URL);
+  assert.equal(normalizeDefaultHuluBetUrl('https://verifiy-server.app.aletcloud.com'), DEFAULT_HULUBET_SERVER_URL);
+  assert.equal(normalizeDefaultHuluBetUrl('https://verifiy-server.app.aletcloud.com/'), DEFAULT_HULUBET_SERVER_URL);
+  assert.equal(normalizeDefaultHuluBetUrl('https://custom.example.com'), 'https://custom.example.com');
+});
+
 test('resolveHuluBetEndpointUrl normalizes base URL and path overrides cleanly', () => {
   assert.equal(
     resolveHuluBetEndpointUrl(DEFAULT_HULUBET_SERVER_URL, '/webhook/sms'),
     'https://verifiy-server.app.aletcloud.com/webhook/sms'
+  );
+  assert.equal(
+    resolveHuluBetEndpointUrl(DEFAULT_HULUBET_SERVER_URL, '/api/recent'),
+    'https://verifiy-server.app.aletcloud.com/api/recent'
   );
   assert.equal(
     resolveHuluBetEndpointUrl('https://verifiy-server.app.aletcloud.com/webhook/sms?foo=1', '/api/recent'),

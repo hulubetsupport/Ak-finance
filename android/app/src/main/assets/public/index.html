@@ -2,7 +2,8 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="color-scheme" content="light" />
     <title>Ak Finance · Business Payment Desk</title>
     <meta name="description" content="Business Payment Desk for automated bank SMS capture, local offline SQLite queue, and instant server reconciliation." />
     <meta property="og:title" content="Ak Finance · Business Payment Desk" />
@@ -15,17 +16,21 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400..700;1,9..40,400..700&family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
-    <script type="module" crossorigin src="/assets/index-BJD9Gjbz.js"></script>
-    <link rel="stylesheet" crossorigin href="/assets/index-lzs7wAtS.css">
+    <script type="module" crossorigin src="/assets/index-C3c1XVy8.js"></script>
+    <link rel="stylesheet" crossorigin href="/assets/index-BYUIVs_I.css">
   </head>
-  <body class="bg-[#F7F8F6] text-slate-900 antialiased selection:bg-[#0E4D3B]/15 min-h-[100dvh]">
-    <div id="root" class="min-h-[100dvh]"></div>
+  <body class="bg-[#F7F8F6] text-slate-900 antialiased selection:bg-[#0E4D3B]/15 min-h-screen">
+    <div id="root" class="min-h-screen"></div>
     <script>
       window.addEventListener('focusin', function(e) {
         if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT')) {
           setTimeout(function() {
-            e.target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-          }, 250);
+            if (typeof e.target.scrollIntoViewIfNeeded === 'function') {
+              e.target.scrollIntoViewIfNeeded(false);
+            } else {
+              e.target.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+            }
+          }, 120);
         }
       });
     </script>

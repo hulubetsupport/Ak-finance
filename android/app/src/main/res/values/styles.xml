@@ -1,23 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="AppTheme" parent="Theme.AppCompat.Light.NoActionBar">
         <item name="colorPrimary">#14503F</item>
         <item name="colorPrimaryDark">#0F3D30</item>
         <item name="colorAccent">#14503F</item>
-        <item name="android:windowBackground">#F4F7F5</item>
-        <item name="android:colorBackground">#F4F7F5</item>
-        <item name="android:statusBarColor">#F4F7F5</item>
-        <item name="android:navigationBarColor">#F4F7F5</item>
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+        <item name="android:forceDarkAllowed" tools:targetApi="q">false</item>
+        <item name="android:windowBackground">#F7F8F6</item>
+        <item name="android:colorBackground">#F7F8F6</item>
+        <item name="android:colorBackgroundFloating">#FFFFFF</item>
+        <item name="android:colorForeground">#0F172A</item>
+        <item name="android:textColorPrimary">#0F172A</item>
+        <item name="android:textColorSecondary">#475569</item>
+        <item name="android:textColorPrimaryInverse">#FFFFFF</item>
+        <item name="actionMenuTextColor">#0F172A</item>
+        <item name="android:actionMenuTextColor">#0F172A</item>
+        <item name="android:statusBarColor">#F7F8F6</item>
+        <item name="android:navigationBarColor">#F7F8F6</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
+    </style>
+
+    <style name="AppTheme.NoActionBar" parent="AppTheme">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
     </style>
 
     <style name="AppTheme.NoActionBarLaunch" parent="AppTheme">
-        <item name="android:windowBackground">#F4F7F5</item>
-        <item name="android:background">#F4F7F5</item>
-        <item name="android:statusBarColor">#F4F7F5</item>
-        <item name="android:navigationBarColor">#F4F7F5</item>
+        <item name="android:windowBackground">#F7F8F6</item>
+        <item name="android:background">#F7F8F6</item>
+        <item name="android:statusBarColor">#F7F8F6</item>
+        <item name="android:navigationBarColor">#F7F8F6</item>
         <item name="android:windowLightStatusBar">true</item>
-        <item name="android:windowLightNavigationBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">true</item>
     </style>
 </resources>

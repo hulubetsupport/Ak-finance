@@ -15,6 +15,7 @@ import {
   buildOfficialReceiptUrl,
   isCbeBank,
 } from '../utils/smsParser.ts';
+import { SmsParseMemoCache, hashSenderBankMap } from '../utils/ledgerCache.ts';
 import {
   resolveAllowedAiModel,
 } from '../constants/aiModels.ts';
@@ -156,6 +157,8 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
 ];
 
 class DatabaseService {
+  private readonly smsParseCache = new SmsParseMemoCache(4000);
+
   private getUiPrefs(): Record<string, any> {
     try {
       const stored = localStorage.getItem(LOCAL_STORAGE_KEYS.UI_PREFS);
@@ -326,9 +329,16 @@ class DatabaseService {
       getNativeServerResults(),
     ]);
     const aiCache = getAiParsedCache();
+    const senderMapHash = hashSenderBankMap(senderMap);
 
     const parsedList: PaymentRecord[] = messages.map(msg => {
-      const parsed = parseBankSms(msg.sender || 'Bank', msg.body || '', senderMap);
+      const parsed = this.smsParseCache.getOrParse(
+        msg.sender || 'Bank',
+        msg.body || '',
+        senderMap,
+        senderMapHash,
+        parseBankSms
+      );
       const aiEntry = aiCache[String(msg.id)];
 
       let status: SyncStatus = 'local';
@@ -1657,9 +1667,9 @@ class DatabaseService {
     }
   }
 
-  public async getAccounts(includeArchived: boolean = false): Promise<Account[]> {
+  public async getAccounts(includeArchived: boolean = false, preloadedPayments?: PaymentRecord[]): Promise<Account[]> {
     const [payments, openingBalances] = await Promise.all([
-      this.getAllPayments(false),
+      preloadedPayments ? Promise.resolve(preloadedPayments) : this.getAllPayments(false),
       this.getOpeningBalances(),
     ]);
 

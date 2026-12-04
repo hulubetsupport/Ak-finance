@@ -1555,7 +1555,7 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
 
       {/* Bulk Tag Modal */}
       {bulkTagModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-sm rounded-2xl p-5 border border-slate-200 shadow-xl space-y-3">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <h3 className="font-display text-sm font-semibold text-slate-900">
@@ -1604,8 +1604,8 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
 
       {/* CBE FT -> Database Recovery Modal */}
       {ftRetryPayment && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-sm rounded-2xl p-5 border border-slate-200 shadow-xl space-y-3.5">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-sm rounded-2xl p-5 border border-slate-200 shadow-xl space-y-3.5 max-h-[calc(100vh-2rem)] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <h3 className="font-display text-sm font-semibold text-slate-900">
                 {isAm ? 'CBE FT ወደ Database ማስገቢያ' : 'Save CBE FT to Database'}
@@ -1651,7 +1651,6 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
 
             <input
               type="text"
-              autoFocus
               value={ftInput}
               onChange={e => setFtInput(e.target.value)}
               placeholder="FT26331V9Y3K or https://apps.cbe.com.et:100/?id=FT..."
@@ -1705,7 +1704,7 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
 
       {/* Inline Name Edit Modal */}
       {inlineEditPayment && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
           <div className="bg-white w-full max-w-sm rounded-2xl p-5 border border-slate-200 shadow-xl space-y-3">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <h3 className="font-display text-sm font-semibold text-slate-900">
@@ -1737,8 +1736,8 @@ export const PaymentsList: React.FC<PaymentsListProps> = ({
 
       {/* Transaction Desk Detail Modal */}
       {selectedPayment && (
-        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white w-full max-w-md rounded-2xl p-5 border border-slate-200 shadow-xl space-y-4 max-h-[92dvh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white w-full max-w-md rounded-2xl p-5 border border-slate-200 shadow-xl space-y-4 max-h-[calc(100vh-2rem)] overflow-y-auto">
             <div className="flex items-center justify-between pb-2 border-b border-slate-100">
               <div className="flex items-center gap-2">
                 <Receipt className="w-4 h-4 text-[#0F4C3A]" />

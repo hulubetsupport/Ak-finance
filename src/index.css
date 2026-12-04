@@ -7,10 +7,15 @@
 }
 
 @layer base {
+  :root {
+    color-scheme: light only;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #F7F8F6;
     color: #0F172A;
+    color-scheme: light only;
     -webkit-tap-highlight-color: transparent;
   }
 

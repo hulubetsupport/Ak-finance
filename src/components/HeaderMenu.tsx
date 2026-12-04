@@ -48,7 +48,7 @@ export const HeaderMenu: React.FC<HeaderMenuProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-2xs flex justify-end p-3">
+    <div className="fixed inset-0 z-50 bg-black/40 flex justify-end p-3">
       <div
         ref={menuRef}
         className="bg-white rounded-2xl w-64 border border-slate-200 shadow-xl p-2 space-y-1 mt-12 h-fit"

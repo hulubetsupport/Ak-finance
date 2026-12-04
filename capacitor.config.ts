@@ -10,12 +10,14 @@ const config: CapacitorConfig = {
   },
   android: {
     allowMixedContent: true,
-    captureInput: true,
+    captureInput: false,
     webContentsDebuggingEnabled: true,
+    backgroundColor: '#F7F8F6',
   },
   plugins: {
-    Keyboard: {
-      resize: 'body',
+    SystemBars: {
+      insetsHandling: 'disable',
+      style: 'LIGHT',
     },
     SplashScreen: {
       launchShowDuration: 1500,

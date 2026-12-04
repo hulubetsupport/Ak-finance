@@ -404,8 +404,8 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
   );
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-center justify-center p-4">
-      <div className="bg-white w-full max-w-lg rounded-2xl p-5 border border-slate-200 space-y-4 max-h-[90dvh] overflow-y-auto">
+    <div className="fixed inset-0 z-50 bg-black/55 flex items-center justify-center p-4">
+      <div className="bg-white w-full max-w-lg rounded-2xl p-5 border border-slate-200 space-y-4 max-h-[calc(100vh-2rem)] overflow-y-auto">
         <div className="flex items-center justify-between pb-3 border-b border-slate-200">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-lg bg-[#0F4C3A] text-white flex items-center justify-center">
@@ -474,7 +474,6 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
             </label>
             <textarea
               rows={2}
-              autoFocus
               value={queryInput}
               onChange={e => {
                 setQueryInput(e.target.value);

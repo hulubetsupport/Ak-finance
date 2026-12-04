@@ -3,11 +3,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { db } from './services/db.ts';
 import { PaymentRecord, Account, WithdrawalRecord, AppSettings, TimeRange, MonthlyBudget } from './types/index.ts';
 import { filterPaymentsByTimeRange } from './utils/timeRange.ts';
 import { computeHuluBetOverviewStats } from './utils/hulubetSync.ts';
+import { computeLedgerSnapshotSignature } from './utils/ledgerCache.ts';
 import { translations } from './utils/i18n.ts';
 import { Header } from './components/Header.tsx';
 import { AccountsCardStack } from './components/AccountsCardStack.tsx';
@@ -92,6 +93,7 @@ export default function App() {
   });
 
   const [hiddenBankIds, setHiddenBankIds] = useState<string[]>(() => db.getHiddenBankIds());
+  const lastSnapshotSigRef = useRef<string>('');
 
   const handleSetTimeRange = (range: TimeRange) => {
     setTimeRange(range);
@@ -108,15 +110,30 @@ export default function App() {
   const loadData = useCallback(async () => {
     try {
       const [s, p] = await Promise.all([db.getSettings(), db.getAllPayments()]);
-      setSettings(s);
-      setPayments(p);
-      setHiddenBankIds(db.getHiddenBankIds());
-
+      const nextHidden = db.getHiddenBankIds();
       const [a, w, b] = await Promise.all([
-        db.getAccounts(),
+        db.getAccounts(false, p),
         db.getAllWithdrawals(),
         db.getMonthlyBudget(),
       ]);
+
+      const sig = computeLedgerSnapshotSignature({
+        settings: s,
+        payments: p,
+        accounts: a,
+        withdrawals: w,
+        hiddenBankIds: nextHidden,
+        monthlyBudget: b,
+      });
+
+      if (sig === lastSnapshotSigRef.current) {
+        return;
+      }
+      lastSnapshotSigRef.current = sig;
+
+      setSettings(s);
+      setPayments(p);
+      setHiddenBankIds(nextHidden);
       setAccounts(a);
       setWithdrawals(w);
       setMonthlyBudget(b);
@@ -130,11 +147,14 @@ export default function App() {
     startKeepAliveService();
 
     const interval = setInterval(() => {
+      if (document.visibilityState !== 'visible') {
+        return;
+      }
       if (document.activeElement && ['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
         return;
       }
       loadData();
-    }, 4000);
+    }, 10000);
 
     const handleVisibilityChange = () => {
       if (document.visibilityState === 'hidden') {

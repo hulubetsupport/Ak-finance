@@ -123,8 +123,8 @@ export const SmsSimulatorModal: React.FC<SmsSimulatorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
-      <div className="bg-white w-full max-w-lg rounded-2xl p-5 border border-slate-200 shadow-xl max-h-[92dvh] overflow-y-auto space-y-4">
+    <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+      <div className="bg-white w-full max-w-lg rounded-2xl p-5 border border-slate-200 shadow-xl max-h-[calc(100vh-2rem)] overflow-y-auto space-y-4">
         {/* Header */}
         <div className="flex items-center justify-between pb-3 border-b border-slate-100">
           <div className="flex items-center gap-2.5">

@@ -13,10 +13,14 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
+import android.view.View;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebSettings;
+import androidx.appcompat.app.AppCompatDelegate;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.core.view.WindowCompat;
 import com.getcapacitor.BridgeActivity;
 import java.io.File;
 import java.io.FileInputStream;
@@ -27,10 +31,15 @@ import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {
     private static final int PERMISSION_REQUEST_CODE = 1001;
+    private boolean jsBridgeAttached = false;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO);
         super.onCreate(savedInstanceState);
+        getApplication().setTheme(com.akfinance.paymentdesk.R.style.AppTheme_NoActionBar);
+        setTheme(com.akfinance.paymentdesk.R.style.AppTheme_NoActionBar);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         requestRequiredPermissions();
         startKeepAliveService();
         setupJavascriptBridge();
@@ -39,6 +48,8 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onResume() {
         super.onResume();
+        AppCompatDelegate.setDefaultNightMode(AppCompatDelegate.MODE_NIGHT_NO);
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), true);
         setupJavascriptBridge();
     }
 
@@ -53,34 +64,49 @@ public class MainActivity extends BridgeActivity {
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void setupJavascriptBridge() {
+        int bgColor = android.graphics.Color.parseColor("#F7F8F6");
+        getWindow().getDecorView().setBackgroundColor(bgColor);
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-            getWindow().setStatusBarColor(android.graphics.Color.parseColor("#F4F7F5"));
-            getWindow().setNavigationBarColor(android.graphics.Color.parseColor("#F4F7F5"));
+            getWindow().setStatusBarColor(bgColor);
+            getWindow().setNavigationBarColor(bgColor);
             android.view.WindowInsetsController controller = getWindow().getInsetsController();
             if (controller != null) {
                 controller.setSystemBarsAppearance(
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | 
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
                     android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
-                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS | 
+                    android.view.WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS |
                     android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
                 );
             }
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
-            getWindow().setStatusBarColor(android.graphics.Color.parseColor("#F4F7F5"));
-            android.view.View decor = getWindow().getDecorView();
-            int flags = decor.getSystemUiVisibility() | android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
+            getWindow().setStatusBarColor(bgColor);
+            View decor = getWindow().getDecorView();
+            int flags = decor.getSystemUiVisibility() | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR;
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                flags |= android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
-                getWindow().setNavigationBarColor(android.graphics.Color.parseColor("#F4F7F5"));
+                flags |= View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+                getWindow().setNavigationBarColor(bgColor);
             }
             decor.setSystemUiVisibility(flags);
         }
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().setBackgroundColor(android.graphics.Color.parseColor("#F4F7F5"));
-            getBridge().getWebView().addJavascriptInterface(new AndroidNativeBridge(this), "AndroidBridge");
+            android.webkit.WebView webView = getBridge().getWebView();
+            webView.setBackgroundColor(bgColor);
+            webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+                WebSettings webSettings = webView.getSettings();
+                if (webSettings != null) {
+                    webSettings.setForceDark(WebSettings.FORCE_DARK_OFF);
+                }
+            }
+            if (!jsBridgeAttached) {
+                webView.addJavascriptInterface(new AndroidNativeBridge(this), "AndroidBridge");
+                jsBridgeAttached = true;
+            }
         }
     }
 

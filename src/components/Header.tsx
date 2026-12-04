@@ -26,7 +26,7 @@ export const Header: React.FC<HeaderProps> = ({
   const isAm = settings.language === 'am';
 
   return (
-    <header className="sticky top-0 z-30 h-13 bg-white/95 backdrop-blur-md border-b border-slate-200 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
+    <header className="sticky top-0 z-30 h-13 bg-white border-b border-slate-200 px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-4">
       {/* Zone 1: Brand on Mobile / Page Title on Desktop */}
       <div className="flex items-center gap-2 sm:gap-3 min-w-0">
         <span className="lg:hidden font-display font-bold text-[15px] sm:text-base tracking-tight text-[#0F4C3A] whitespace-nowrap shrink-0">

@@ -4,11 +4,17 @@ import { db } from '../services/db.ts';
 import { AppSettings } from '../types/index.ts';
 import { parseBankSms } from '../utils/smsParser.ts';
 
+export interface SmsCaptureResult {
+  id: number | null;
+  shouldSync: boolean;
+  syncPromise: Promise<{ ok: boolean; status: string; message: string; needsReview?: boolean } | null>;
+}
+
 interface SmsSimulatorModalProps {
   isOpen: boolean;
   onClose: () => void;
   settings: AppSettings;
-  onSmsProcessed: () => void;
+  onSmsProcessed: (capture?: SmsCaptureResult) => void;
 }
 
 const SMS_TEMPLATES = [
@@ -110,13 +116,17 @@ export const SmsSimulatorModal: React.FC<SmsSimulatorModalProps> = ({
     if (!message.trim()) return;
     setIsSubmitting(true);
     try {
-      await db.insertTestSms(sender || 'Bank', message.trim());
+      const res = await db.insertAndTriggerBackgroundSync(sender || 'Bank', message.trim());
       setSuccessNotice(true);
-      onSmsProcessed();
+      onSmsProcessed({
+        id: res.id,
+        shouldSync: res.shouldSync,
+        syncPromise: res.syncPromise,
+      });
       setTimeout(() => {
         setSuccessNotice(false);
         onClose();
-      }, 800);
+      }, 400);
     } finally {
       setIsSubmitting(false);
     }

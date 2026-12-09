@@ -3,7 +3,12 @@
  * Bridges Capacitor Web layer with native Android SharedPreferences, SQLite (ejeta.db), and local browser storage
  */
 import { normalizeEpochTimestamp } from './csvImport.ts';
-import { DEFAULT_HULUBET_SERVER_URL, normalizeDefaultHuluBetUrl } from './hulubetSync.ts';
+import {
+  DEFAULT_HULUBET_SERVER_URL,
+  normalizeDefaultHuluBetUrl,
+  hasMeaningfulServerResultChange,
+  buildMergedServerResult,
+} from './hulubetSync.ts';
 
 export interface NativeSettings {
   url: string;
@@ -33,6 +38,8 @@ export interface NativeStatus {
   lastSmsSender: string;
   lastCode: number;
   lastCodeAt: number;
+  lastSyncOkAt?: number;
+  lastSyncOkCount?: number;
   pending: number;
 }
 
@@ -262,6 +269,8 @@ export const getNativeStatus = async (): Promise<NativeStatus> => {
         lastSmsSender: parsed.lastSmsSender || '',
         lastCode: Number(parsed.lastCode) || 0,
         lastCodeAt: Number(parsed.lastCodeAt) || 0,
+        lastSyncOkAt: Number(parsed.lastSyncOkAt) || 0,
+        lastSyncOkCount: Number(parsed.lastSyncOkCount) || 0,
         pending: Number(parsed.pending) || 0,
       };
     } catch (e) {
@@ -278,6 +287,8 @@ export const getNativeStatus = async (): Promise<NativeStatus> => {
     lastSmsSender: lastMsg ? lastMsg.sender : '',
     lastCode: lastMsg?.code || 0,
     lastCodeAt: lastMsg ? lastMsg.ts : 0,
+    lastSyncOkAt: 0,
+    lastSyncOkCount: 0,
     pending: pendingCount,
   };
 };
@@ -289,6 +300,12 @@ function generateNumericId(): number {
 }
 
 export const insertNativeTestSmsWithId = async (sender: string, body: string): Promise<number | null> => {
+  if (typeof window !== 'undefined' && (window as any).AndroidBridge?.insertTestSmsWithId) {
+    try {
+      const rowId = Number((window as any).AndroidBridge.insertTestSmsWithId(sender, body));
+      return Number.isFinite(rowId) && rowId > 0 ? rowId : null;
+    } catch {}
+  }
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.insertTestSms) {
     const ok = !!(window as any).AndroidBridge.insertTestSms(sender, body);
     return ok ? generateNumericId() : null;
@@ -369,10 +386,25 @@ export const updateNativeMessageStatus = async (
     authError?: boolean;
   }
 ): Promise<boolean> => {
-  if (typeof window !== 'undefined' && (window as any).AndroidBridge?.updateMessageStatus) {
-    try {
-      return !!(window as any).AndroidBridge.updateMessageStatus(id, status, code, err || '');
-    } catch {}
+  if (typeof window !== 'undefined') {
+    const bridge = (window as any).AndroidBridge;
+    if (bridge?.updateMessageStatusWithRetry) {
+      try {
+        return !!bridge.updateMessageStatusWithRetry(
+          id,
+          status,
+          code,
+          err || '',
+          options?.nextRetryAt || 0,
+          !!options?.authError,
+          options?.incrementTries !== false
+        );
+      } catch {}
+    } else if (bridge?.updateMessageStatus) {
+      try {
+        return !!bridge.updateMessageStatus(id, status, code, err || '');
+      } catch {}
+    }
   }
 
   try {
@@ -546,8 +578,10 @@ export const clearAllNativeState = async (): Promise<boolean> => {
     localStorage.removeItem('ak_opening_balances_sim');
     localStorage.removeItem('ak_counterparty_tags_sim');
     localStorage.removeItem(WEB_STORAGE_KEYS.AI_PARSED);
+    invalidateNativeLookupCaches();
     return true;
   } catch {
+    invalidateNativeLookupCaches();
     return false;
   }
 };
@@ -567,11 +601,23 @@ export type OpeningBalancesMap = Record<string, number>;
 export type SenderBankMap = Record<string, string>;
 export type CounterpartyTagsMap = Record<string, string>;
 
+let cachedOpeningBalances: OpeningBalancesMap | null = null;
+let cachedCounterpartyTags: CounterpartyTagsMap | null = null;
+let cachedSenderBankMap: SenderBankMap | null = null;
+
+export const invalidateNativeLookupCaches = () => {
+  cachedOpeningBalances = null;
+  cachedCounterpartyTags = null;
+  cachedSenderBankMap = null;
+};
+
 export const getNativeOpeningBalances = async (): Promise<OpeningBalancesMap> => {
+  if (cachedOpeningBalances) return cachedOpeningBalances;
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.getOpeningBalances) {
     try {
       const raw = (window as any).AndroidBridge.getOpeningBalances();
-      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      cachedOpeningBalances = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return cachedOpeningBalances!;
     } catch (e) {
       console.warn('Failed reading opening balances:', e);
     }
@@ -579,19 +625,25 @@ export const getNativeOpeningBalances = async (): Promise<OpeningBalancesMap> =>
 
   try {
     const raw = localStorage.getItem('ak_opening_balances_sim');
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      cachedOpeningBalances = JSON.parse(raw);
+      return cachedOpeningBalances!;
+    }
   } catch {}
-  return {};
+  cachedOpeningBalances = {};
+  return cachedOpeningBalances;
 };
 
 export const saveNativeOpeningBalance = async (bank: string, amount: number): Promise<boolean> => {
+  cachedOpeningBalances = null;
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.saveOpeningBalance) {
     return !!(window as any).AndroidBridge.saveOpeningBalance(bank, amount);
   }
 
   try {
-    const current = await getNativeOpeningBalances();
+    const current = { ...(await getNativeOpeningBalances()) };
     current[bank] = amount;
+    cachedOpeningBalances = current;
     localStorage.setItem('ak_opening_balances_sim', JSON.stringify(current));
     return true;
   } catch {
@@ -694,10 +746,12 @@ export const saveAiParsedCacheEntry = (smsId: string, entry: AiParsedCacheEntry)
 };
 
 export const getNativeCounterpartyTags = async (): Promise<CounterpartyTagsMap> => {
+  if (cachedCounterpartyTags) return cachedCounterpartyTags;
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.getCounterpartyTags) {
     try {
       const raw = (window as any).AndroidBridge.getCounterpartyTags();
-      return typeof raw === 'string' ? JSON.parse(raw) : raw;
+      cachedCounterpartyTags = typeof raw === 'string' ? JSON.parse(raw) : raw;
+      return cachedCounterpartyTags!;
     } catch (e) {
       console.warn('Failed reading counterparty tags:', e);
     }
@@ -705,19 +759,25 @@ export const getNativeCounterpartyTags = async (): Promise<CounterpartyTagsMap> 
 
   try {
     const raw = localStorage.getItem('ak_counterparty_tags_sim');
-    if (raw) return JSON.parse(raw);
+    if (raw) {
+      cachedCounterpartyTags = JSON.parse(raw);
+      return cachedCounterpartyTags!;
+    }
   } catch {}
-  return {};
+  cachedCounterpartyTags = {};
+  return cachedCounterpartyTags;
 };
 
 export const saveNativeCounterpartyTag = async (counterparty: string, tag: string): Promise<boolean> => {
+  cachedCounterpartyTags = null;
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.saveCounterpartyTag) {
     return !!(window as any).AndroidBridge.saveCounterpartyTag(counterparty, tag);
   }
 
   try {
-    const current = await getNativeCounterpartyTags();
+    const current = { ...(await getNativeCounterpartyTags()) };
     current[counterparty.trim()] = tag.trim();
+    cachedCounterpartyTags = current;
     localStorage.setItem('ak_counterparty_tags_sim', JSON.stringify(current));
     return true;
   } catch {
@@ -726,6 +786,7 @@ export const saveNativeCounterpartyTag = async (counterparty: string, tag: strin
 };
 
 export const getNativeSenderBankMap = async (): Promise<SenderBankMap> => {
+  if (cachedSenderBankMap) return cachedSenderBankMap;
   const defaults: SenderBankMap = {
     '127': 'Telebirr',
     'Telebirr': 'Telebirr',
@@ -756,7 +817,9 @@ export const getNativeSenderBankMap = async (): Promise<SenderBankMap> => {
       const raw = (window as any).AndroidBridge.getSenderBankMap();
       const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       if (parsed && Object.keys(parsed).length > 0) {
-        return { ...defaults, ...parsed };
+        const merged: SenderBankMap = { ...defaults, ...parsed };
+        cachedSenderBankMap = merged;
+        return merged;
       }
     } catch (e) {
       console.warn('Failed reading sender bank map:', e);
@@ -765,19 +828,26 @@ export const getNativeSenderBankMap = async (): Promise<SenderBankMap> => {
 
   try {
     const raw = localStorage.getItem('ak_sender_bank_map_sim');
-    if (raw) return { ...defaults, ...JSON.parse(raw) };
+    if (raw) {
+      const merged: SenderBankMap = { ...defaults, ...JSON.parse(raw) };
+      cachedSenderBankMap = merged;
+      return merged;
+    }
   } catch {}
+  cachedSenderBankMap = defaults;
   return defaults;
 };
 
 export const saveNativeSenderBankMap = async (sender: string, bankName: string): Promise<boolean> => {
+  cachedSenderBankMap = null;
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.saveSenderBankMap) {
     return !!(window as any).AndroidBridge.saveSenderBankMap(sender, bankName);
   }
 
   try {
-    const current = await getNativeSenderBankMap();
+    const current = { ...(await getNativeSenderBankMap()) };
     current[sender] = bankName;
+    cachedSenderBankMap = current;
     localStorage.setItem('ak_sender_bank_map_sim', JSON.stringify(current));
     return true;
   } catch {
@@ -786,13 +856,15 @@ export const saveNativeSenderBankMap = async (sender: string, bankName: string):
 };
 
 export const deleteNativeSenderBankMap = async (sender: string): Promise<boolean> => {
+  cachedSenderBankMap = null;
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.deleteSenderBankMap) {
     return !!(window as any).AndroidBridge.deleteSenderBankMap(sender);
   }
 
   try {
-    const current = await getNativeSenderBankMap();
+    const current = { ...(await getNativeSenderBankMap()) };
     delete current[sender];
+    cachedSenderBankMap = current;
     localStorage.setItem('ak_sender_bank_map_sim', JSON.stringify(current));
     return true;
   } catch {
@@ -987,8 +1059,10 @@ export const saveNativeOpeningBalancesBatch = async (
       }
     }
     localStorage.setItem('ak_opening_balances_sim', JSON.stringify(current));
+    cachedOpeningBalances = null;
     return true;
   } catch {
+    cachedOpeningBalances = null;
     return false;
   }
 };
@@ -1014,8 +1088,10 @@ export const saveNativeCounterpartyTagsBatch = async (
       }
     }
     localStorage.setItem('ak_counterparty_tags_sim', JSON.stringify(current));
+    cachedCounterpartyTags = null;
     return true;
   } catch {
+    cachedCounterpartyTags = null;
     return false;
   }
 };
@@ -1038,8 +1114,10 @@ export const saveNativeSenderBankMapBatch = async (
       }
     }
     localStorage.setItem('ak_sender_bank_map_sim', JSON.stringify(current));
+    cachedSenderBankMap = null;
     return true;
   } catch {
+    cachedSenderBankMap = null;
     return false;
   }
 };
@@ -1053,26 +1131,29 @@ export const saveNativeServerResult = async (
   raw: string,
   extra?: Partial<NativeServerResult>
 ): Promise<boolean> => {
+  const mergedEntry = buildMergedServerResult(
+    smsId,
+    { smsId, httpCode, status: status as any, ref, reason, raw },
+    { ...(extra || {}), httpCode, status: status as any, ref, reason },
+    Date.now()
+  ) as NativeServerResult;
+
   if (typeof window !== 'undefined' && (window as any).AndroidBridge?.saveServerResult) {
     try {
-      (window as any).AndroidBridge.saveServerResult(smsId, httpCode, status, ref, reason, raw);
+      (window as any).AndroidBridge.saveServerResult(
+        smsId,
+        httpCode,
+        status,
+        ref,
+        reason,
+        mergedEntry.raw || raw
+      );
     } catch {}
   }
 
   try {
     const current = await getNativeServerResults();
-    const prev = current[String(smsId)] || ({} as Partial<NativeServerResult>);
-    current[String(smsId)] = {
-      ...prev,
-      ...(extra || {}),
-      smsId,
-      httpCode,
-      status: status as any,
-      ref: ref || prev.ref || '',
-      reason,
-      raw,
-      at: Date.now(),
-    };
+    current[String(smsId)] = mergedEntry;
     localStorage.setItem('ak_server_results_sim', JSON.stringify(current));
     return true;
   } catch {
@@ -1080,50 +1161,79 @@ export const saveNativeServerResult = async (
   }
 };
 
+export const mergeNativeServerResultsBatch = async (
+  updates: Array<{ smsId: number; patch: Partial<NativeServerResult> }>
+): Promise<number> => {
+  if (!updates.length) return 0;
+  try {
+    const current = await getNativeServerResults();
+    const now = Date.now();
+    const nativeChangedRows: NativeServerResult[] = [];
+    let changedCount = 0;
+
+    for (const { smsId, patch } of updates) {
+      if (!Number.isFinite(smsId)) continue;
+      const key = String(smsId);
+      const prev = current[key];
+      if (!hasMeaningfulServerResultChange(prev, patch)) {
+        continue;
+      }
+      const merged = buildMergedServerResult(smsId, prev, patch, now) as NativeServerResult;
+      current[key] = merged;
+      nativeChangedRows.push(merged);
+      changedCount++;
+    }
+
+    if (changedCount === 0) return 0;
+
+    localStorage.setItem('ak_server_results_sim', JSON.stringify(current));
+
+    if (typeof window !== 'undefined') {
+      const bridge = (window as any).AndroidBridge;
+      if (bridge?.saveServerResultsBatch) {
+        try {
+          bridge.saveServerResultsBatch(
+            JSON.stringify(
+              nativeChangedRows.map(m => ({
+                smsId: m.smsId,
+                httpCode: m.httpCode || 200,
+                status: m.status || 'Saved',
+                ref: m.ref || '',
+                reason: m.reason || '',
+                raw: m.raw || '',
+                at: m.at || now,
+              }))
+            )
+          );
+        } catch {}
+      } else if (bridge?.saveServerResult) {
+        for (const m of nativeChangedRows) {
+          try {
+            bridge.saveServerResult(
+              m.smsId,
+              m.httpCode || 200,
+              m.status || 'Saved',
+              m.ref || '',
+              m.reason || '',
+              m.raw || ''
+            );
+          } catch {}
+        }
+      }
+    }
+
+    return changedCount;
+  } catch {
+    return 0;
+  }
+};
+
 export const mergeNativeServerResult = async (
   smsId: number,
   patch: Partial<NativeServerResult>
 ): Promise<boolean> => {
-  try {
-    const current = await getNativeServerResults();
-    const key = String(smsId);
-    const prev = current[key] || {
-      smsId,
-      httpCode: 200,
-      status: 'Saved' as const,
-      at: Date.now(),
-    };
-    const merged: NativeServerResult = {
-      ...prev,
-      ...patch,
-      smsId,
-      ref: patch.ref || prev.ref,
-      v2: patch.v2 || prev.v2,
-      at: patch.at ?? prev.at ?? Date.now(),
-    };
-    current[key] = merged;
-    localStorage.setItem('ak_server_results_sim', JSON.stringify(current));
-
-    if (
-      typeof window !== 'undefined' &&
-      (window as any).AndroidBridge?.saveServerResult &&
-      (patch.ref || patch.usage || patch.claimed_by || patch.claimed_txn_id || patch.v2)
-    ) {
-      try {
-        (window as any).AndroidBridge.saveServerResult(
-          smsId,
-          merged.httpCode || 200,
-          merged.status || 'Saved',
-          merged.ref || '',
-          merged.reason || '',
-          merged.raw || JSON.stringify(merged)
-        );
-      } catch {}
-    }
-    return true;
-  } catch {
-    return false;
-  }
+  const count = await mergeNativeServerResultsBatch([{ smsId, patch }]);
+  return count > 0;
 };
 
 export interface NativeFileSaveResult {

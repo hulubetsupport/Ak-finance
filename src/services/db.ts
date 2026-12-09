@@ -42,6 +42,8 @@ import {
   HuluBetEndpointPath,
 } from '../utils/hulubetSync.ts';
 import {
+  NativeSmsMessage,
+  NativeServerResult,
   getNativeSettings,
   saveNativeSettings,
   getNativeMessages,
@@ -67,7 +69,9 @@ import {
   getNativeServerResults,
   saveNativeServerResult,
   mergeNativeServerResult,
+  mergeNativeServerResultsBatch,
   saveNativeServerResultsBatch,
+  invalidateNativeLookupCaches,
   getAiParsedCache,
   saveAiParsedCacheEntry,
   isAndroidNative,
@@ -564,6 +568,13 @@ class DatabaseService {
   }
 
   private isFlushingQueue = false;
+  private activeRefreshPromise: Promise<{
+    ok: boolean;
+    updatedCount: number;
+    totalFetched: number;
+    httpCode: number;
+    error?: string;
+  }> | null = null;
 
   /**
    * Forward an SMS to HuluBet (`GET /webhook/sms?token=T&sender=S&message=...` via proxy).
@@ -573,15 +584,23 @@ class DatabaseService {
    * - 401 -> wrong-token error, NO auto-retry
    * - 400 / 500 / network error -> retry with exponential backoff (15s, 30s, 60s ... max 5m)
    */
-  public async syncPaymentToServer(paymentId: string): Promise<{
+  public async syncPaymentToServer(
+    paymentId: string,
+    preloaded?: { settings?: AppSettings; message?: NativeSmsMessage }
+  ): Promise<{
     ok: boolean;
     status: string;
     message: string;
     authError?: boolean;
     needsReview?: boolean;
+    networkError?: boolean;
   }> {
-    const [settings, messages] = await Promise.all([this.getSettings(), getNativeMessages()]);
-    const msg = messages.find(m => String(m.id) === String(paymentId));
+    const settings = preloaded?.settings ?? (await this.getSettings());
+    let msg = preloaded?.message;
+    if (!msg) {
+      const messages = await getNativeMessages();
+      msg = messages.find(m => String(m.id) === String(paymentId));
+    }
     if (!msg) return { ok: false, status: 'Error', message: 'Record not found in local storage.' };
 
     const targetUrl = (settings.serverUrl || '').trim();
@@ -598,8 +617,9 @@ class DatabaseService {
       await updateNativeMessageStatus(msg.id, 'failed', 0, 'Offline — queued for automatic retry', {
         nextRetryAt,
         authError: false,
+        incrementTries: true,
       });
-      return { ok: false, status: 'Offline', message: 'Offline — queued for automatic retry.' };
+      return { ok: false, status: 'Offline', networkError: true, message: 'Offline — queued for automatic retry.' };
     }
 
     try {
@@ -628,7 +648,8 @@ class DatabaseService {
         });
         await updateNativeMessageStatus(msg.id, 'sent', httpCode || 200, null, {
           authError: false,
-          nextRetryAt: undefined,
+          nextRetryAt: 0,
+          incrementTries: false,
         });
         return {
           ok: true,
@@ -645,7 +666,8 @@ class DatabaseService {
         });
         await updateNativeMessageStatus(msg.id, 'sent', httpCode || 200, null, {
           authError: false,
-          nextRetryAt: undefined,
+          nextRetryAt: 0,
+          incrementTries: false,
         });
         return {
           ok: true,
@@ -662,7 +684,8 @@ class DatabaseService {
         });
         await updateNativeMessageStatus(msg.id, 'sent', httpCode || 200, null, {
           authError: false,
-          nextRetryAt: undefined,
+          nextRetryAt: 0,
+          incrementTries: false,
         });
         return {
           ok: true,
@@ -676,7 +699,8 @@ class DatabaseService {
         const errMsg = cls.errorMessage || 'Wrong token (HTTP 401). Update token in Settings.';
         await updateNativeMessageStatus(msg.id, 'failed', 401, errMsg, {
           authError: true,
-          nextRetryAt: undefined,
+          nextRetryAt: 0,
+          incrementTries: false,
         });
         return {
           ok: false,
@@ -692,20 +716,28 @@ class DatabaseService {
       await updateNativeMessageStatus(msg.id, 'failed', httpCode || 500, errMsg, {
         authError: false,
         nextRetryAt,
+        incrementTries: true,
       });
-      return { ok: false, status: 'Failed', message: errMsg };
+      return { ok: false, status: 'Failed', networkError: httpCode === 0, message: errMsg };
     } catch (err: any) {
       const nextRetryAt = Date.now() + computeExponentialBackoffMs((msg.tries || 0) + 1);
       const errMsg = err?.message || 'Network sync failed';
       await updateNativeMessageStatus(msg.id, 'failed', 0, errMsg, {
         authError: false,
         nextRetryAt,
+        incrementTries: true,
       });
-      return { ok: false, status: 'Failed', message: errMsg };
+      return { ok: false, status: 'Failed', networkError: true, message: errMsg };
     }
   }
 
-  public async processOfflineRetryQueue(force: boolean = false): Promise<{ retried: number; synced: number; failed: number }> {
+  public async processOfflineRetryQueue(force: boolean = false): Promise<{
+    retried: number;
+    synced: number;
+    failed: number;
+    authError?: boolean;
+    hasMore?: boolean;
+  }> {
     if (this.isFlushingQueue) return { retried: 0, synced: 0, failed: 0 };
     const settings = await this.getSettings();
     if (settings.mode !== 'server' || !settings.serverUrl?.trim()) {
@@ -719,6 +751,8 @@ class DatabaseService {
     let retried = 0;
     let synced = 0;
     let failed = 0;
+    let authError = false;
+    let hasMore = false;
     try {
       const [messages, senderMap, serverResults] = await Promise.all([
         getNativeMessages(),
@@ -726,6 +760,7 @@ class DatabaseService {
         getNativeServerResults(),
       ]);
       const now = Date.now();
+      const dueMessages: NativeSmsMessage[] = [];
       for (const msg of messages) {
         if (msg.authError) continue;
         const sr = serverResults[String(msg.id)];
@@ -735,14 +770,41 @@ class DatabaseService {
           if (!force && !isQueueItemDueForRetry(msg, now)) continue;
         }
         if (!isTelebirrOrCbeSms(msg.sender, msg.body, senderMap) && msg.status !== 'pending') continue;
-
-        retried++;
-        const res = await this.syncPaymentToServer(String(msg.id));
-        if (res.ok) synced++;
-        else failed++;
-        if (res.authError) break;
+        dueMessages.push(msg);
       }
-      return { retried, synced, failed };
+
+      const MAX_QUEUE_BATCH = 12;
+      const batch = dueMessages.slice(0, MAX_QUEUE_BATCH);
+      hasMore = dueMessages.length > MAX_QUEUE_BATCH;
+
+      let consecutiveNetErrors = 0;
+      const CONCURRENCY = 3;
+      for (let i = 0; i < batch.length; i += CONCURRENCY) {
+        const chunk = batch.slice(i, i + CONCURRENCY);
+        const results = await Promise.all(
+          chunk.map(msg => this.syncPaymentToServer(String(msg.id), { settings, message: msg }))
+        );
+        for (const res of results) {
+          retried++;
+          if (res.ok) {
+            synced++;
+            consecutiveNetErrors = 0;
+          } else {
+            failed++;
+            if (res.authError) {
+              authError = true;
+            }
+            if (res.networkError) {
+              consecutiveNetErrors++;
+            }
+          }
+        }
+        if (authError || consecutiveNetErrors >= 2) break;
+        if (i + CONCURRENCY < batch.length) {
+          await new Promise(resolve => setTimeout(resolve, 0));
+        }
+      }
+      return { retried, synced, failed, authError, hasMore };
     } finally {
       this.isFlushingQueue = false;
     }
@@ -752,9 +814,12 @@ class DatabaseService {
     if (isAndroidNative() || Capacitor.isNativePlatform()) {
       return null;
     }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 9500);
     try {
       const response = await fetch(proxyPath, {
         method: 'POST',
+        signal: controller.signal,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
@@ -765,6 +830,8 @@ class DatabaseService {
       return JSON.parse(rawText);
     } catch {
       return null;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -1070,80 +1137,96 @@ class DatabaseService {
     httpCode: number;
     error?: string;
   }> {
-    const settings = await this.getSettings();
-    const targetUrl = (settings.serverUrl || '').trim();
-    const token = (settings.secretKey || '').trim();
-    if (!targetUrl || !token) {
-      return { ok: false, updatedCount: 0, totalFetched: 0, httpCode: 0, error: 'Server URL and token are required.' };
+    if (this.activeRefreshPromise) {
+      return this.activeRefreshPromise;
     }
 
-    try {
-      const data = await this.callHuluBetRecent(targetUrl, token, 50);
-      const httpCode = Number(data?.httpCode || 0);
-      if (!data?.ok) {
+    const run = async () => {
+      const settings = await this.getSettings();
+      const targetUrl = (settings.serverUrl || '').trim();
+      const token = (settings.secretKey || '').trim();
+      if (!targetUrl || !token) {
+        return { ok: false, updatedCount: 0, totalFetched: 0, httpCode: 0, error: 'Server URL and token are required.' };
+      }
+
+      try {
+        const data = await this.callHuluBetRecent(targetUrl, token, 50);
+        const httpCode = Number(data?.httpCode || 0);
+        if (!data?.ok) {
+          return {
+            ok: false,
+            updatedCount: 0,
+            totalFetched: 0,
+            httpCode,
+            error: data?.error || (httpCode === 401 ? 'Wrong token (HTTP 401)' : `HTTP ${httpCode}`),
+          };
+        }
+
+        const items: HuluBetNormalizedRecord[] = Array.isArray(data.items) ? data.items : [];
+        const payments = await this.getAllPayments(true);
+        const refMap = new Map<string, PaymentRecord[]>();
+        for (const p of payments) {
+          const candidates = [p.reference, p.ftNumber, p.v2Code, p.serverResult?.ref, p.serverResult?.v2];
+          for (const c of candidates) {
+            const k = normalizeRefKey(c);
+            if (!k || k.startsWith('SMS-')) continue;
+            const arr = refMap.get(k) || [];
+            if (!arr.includes(p)) arr.push(p);
+            refMap.set(k, arr);
+          }
+        }
+
+        const updates: Array<{ smsId: number; patch: Partial<NativeServerResult> }> = [];
+        const seenSmsIds = new Set<number>();
+        const now = Date.now();
+        for (const item of items) {
+          const matchedSet = new Set<PaymentRecord>();
+          for (const lookupKey of [normalizeRefKey(item.ref), normalizeRefKey(item.v2)]) {
+            if (!lookupKey) continue;
+            const hits = refMap.get(lookupKey);
+            if (hits) hits.forEach(p => matchedSet.add(p));
+          }
+          if (matchedSet.size === 0) continue;
+          for (const matchedPayment of matchedSet) {
+            const smsId = Number(matchedPayment.id);
+            if (!Number.isFinite(smsId) || seenSmsIds.has(smsId)) continue;
+            seenSmsIds.add(smsId);
+            updates.push({
+              smsId,
+              patch: {
+                ...(item.ref ? { ref: item.ref } : {}),
+                ...(item.v2 ? { v2: item.v2 } : {}),
+                ...(item.bank ? { bank: item.bank } : {}),
+                ...(item.type ? { type: item.type } : {}),
+                ...(item.amount !== undefined ? { amount: item.amount } : {}),
+                ...(item.balance !== undefined ? { balance: item.balance } : {}),
+                ...(item.agent ? { agent: item.agent } : {}),
+                ...(item.usage ? { usage: item.usage } : {}),
+                ...(item.claimed_by ? { claimed_by: item.claimed_by } : {}),
+                ...(item.claimed_txn_id ? { claimed_txn_id: item.claimed_txn_id } : {}),
+                lastCheckedAt: now,
+              },
+            });
+          }
+        }
+
+        const updatedCount = await mergeNativeServerResultsBatch(updates);
+        return { ok: true, updatedCount, totalFetched: items.length, httpCode };
+      } catch (err: any) {
         return {
           ok: false,
           updatedCount: 0,
           totalFetched: 0,
-          httpCode,
-          error: data?.error || (httpCode === 401 ? 'Wrong token (HTTP 401)' : `HTTP ${httpCode}`),
+          httpCode: 0,
+          error: err?.message || 'Failed fetching /api/recent',
         };
       }
+    };
 
-      const items: HuluBetNormalizedRecord[] = Array.isArray(data.items) ? data.items : [];
-      const payments = await this.getAllPayments(true);
-      const refMap = new Map<string, PaymentRecord[]>();
-      for (const p of payments) {
-        const candidates = [p.reference, p.ftNumber, p.v2Code, p.serverResult?.ref, p.serverResult?.v2];
-        for (const c of candidates) {
-          const k = normalizeRefKey(c);
-          if (!k || k.startsWith('SMS-')) continue;
-          const arr = refMap.get(k) || [];
-          if (!arr.includes(p)) arr.push(p);
-          refMap.set(k, arr);
-        }
-      }
-
-      let updatedCount = 0;
-      const now = Date.now();
-      for (const item of items) {
-        const matchedSet = new Set<PaymentRecord>();
-        for (const lookupKey of [normalizeRefKey(item.ref), normalizeRefKey(item.v2)]) {
-          if (!lookupKey) continue;
-          const hits = refMap.get(lookupKey);
-          if (hits) hits.forEach(p => matchedSet.add(p));
-        }
-        if (matchedSet.size === 0) continue;
-        for (const matchedPayment of matchedSet) {
-          const smsId = Number(matchedPayment.id);
-          if (!Number.isFinite(smsId)) continue;
-          await mergeNativeServerResult(smsId, {
-            ...(item.ref ? { ref: item.ref } : {}),
-            ...(item.v2 ? { v2: item.v2 } : {}),
-            ...(item.bank ? { bank: item.bank } : {}),
-            ...(item.type ? { type: item.type } : {}),
-            ...(item.amount !== undefined ? { amount: item.amount } : {}),
-            ...(item.balance !== undefined ? { balance: item.balance } : {}),
-            ...(item.agent ? { agent: item.agent } : {}),
-            ...(item.usage ? { usage: item.usage } : {}),
-            ...(item.claimed_by ? { claimed_by: item.claimed_by } : {}),
-            ...(item.claimed_txn_id ? { claimed_txn_id: item.claimed_txn_id } : {}),
-            lastCheckedAt: now,
-          });
-          updatedCount++;
-        }
-      }
-
-      return { ok: true, updatedCount, totalFetched: items.length, httpCode };
-    } catch (err: any) {
-      return {
-        ok: false,
-        updatedCount: 0,
-        totalFetched: 0,
-        httpCode: 0,
-        error: err?.message || 'Failed fetching /api/recent',
-      };
-    }
+    this.activeRefreshPromise = run().finally(() => {
+      this.activeRefreshPromise = null;
+    });
+    return this.activeRefreshPromise;
   }
 
   public async checkTransactionStatus(
@@ -1467,7 +1550,16 @@ class DatabaseService {
     if (!settings.serverUrl?.trim()) {
       return { synced: 0, needsReview: 0, failed: 0, error: 'HuluBet server URL is not configured in Settings.' };
     }
-    const [payments, senderMap] = await Promise.all([this.getAllPayments(true), getNativeSenderBankMap()]);
+    const [payments, messages, senderMap] = await Promise.all([
+      this.getAllPayments(true),
+      getNativeMessages(),
+      getNativeSenderBankMap(),
+    ]);
+    const msgById = new Map<string, NativeSmsMessage>();
+    for (const m of messages) {
+      msgById.set(String(m.id), m);
+    }
+
     const unsynced = payments.filter(
       p =>
         (p.syncStatus === 'local' || p.syncStatus === 'pending' || p.syncStatus === 'failed') &&
@@ -1476,17 +1568,38 @@ class DatabaseService {
     let synced = 0;
     let needsReview = 0;
     let failed = 0;
+    let authErrorMessage: string | undefined;
+    let consecutiveNetErrors = 0;
 
-    for (const p of unsynced) {
-      const res = await this.syncPaymentToServer(p.id);
-      if (res.ok) {
-        if (res.needsReview) needsReview++;
-        else synced++;
-      } else {
-        failed++;
-        if (res.authError) {
-          return { synced, needsReview, failed, error: res.message };
+    const CONCURRENCY = 3;
+    for (let i = 0; i < unsynced.length; i += CONCURRENCY) {
+      const chunk = unsynced.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(
+        chunk.map(p => this.syncPaymentToServer(p.id, { settings, message: msgById.get(p.id) }))
+      );
+      for (const res of results) {
+        if (res.ok) {
+          consecutiveNetErrors = 0;
+          if (res.needsReview) needsReview++;
+          else synced++;
+        } else {
+          failed++;
+          if (res.authError && !authErrorMessage) {
+            authErrorMessage = res.message;
+          }
+          if (res.networkError) {
+            consecutiveNetErrors++;
+          }
         }
+      }
+      if (authErrorMessage) {
+        return { synced, needsReview, failed, error: authErrorMessage };
+      }
+      if (consecutiveNetErrors >= 3) {
+        return { synced, needsReview, failed, error: 'Server unreachable — remaining items queued for background retry.' };
+      }
+      if (i + CONCURRENCY < unsynced.length) {
+        await new Promise(resolve => setTimeout(resolve, 0));
       }
     }
     return { synced, needsReview, failed };
@@ -1802,19 +1915,52 @@ class DatabaseService {
     }
   }
 
-  public async insertTestSms(sender: string, body: string): Promise<boolean> {
+  public async insertAndTriggerBackgroundSync(sender: string, body: string): Promise<{
+    saved: boolean;
+    id: number | null;
+    shouldSync: boolean;
+    syncPromise: Promise<{ ok: boolean; status: string; message: string; needsReview?: boolean } | null>;
+  }> {
     const id = await insertNativeTestSmsWithId(sender, body);
-    if (id === null) return false;
+    if (id === null) {
+      return { saved: false, id: null, shouldSync: false, syncPromise: Promise.resolve(null) };
+    }
 
     const [settings, senderMap] = await Promise.all([this.getSettings(), getNativeSenderBankMap()]);
-    if (settings.mode === 'server' && settings.serverUrl?.trim()) {
-      if (isTelebirrOrCbeSms(sender, body, senderMap)) {
-        await this.syncPaymentToServer(String(id));
-      } else {
-        // Non-Telebirr/CBE SMS stays cleanly local
+    const shouldSync =
+      settings.mode === 'server' &&
+      Boolean(settings.serverUrl?.trim()) &&
+      isTelebirrOrCbeSms(sender, body, senderMap);
+
+    if (!shouldSync) {
+      if (settings.mode === 'server' && settings.serverUrl?.trim()) {
         await updateNativeMessageStatus(id, 'local', 0, null, { incrementTries: false });
       }
+      return { saved: true, id, shouldSync: false, syncPromise: Promise.resolve(null) };
     }
+
+    // Fire server forward completely asynchronously so UI never blocks
+    const syncPromise = this.syncPaymentToServer(String(id), {
+      settings,
+      message: {
+        id,
+        sender,
+        body,
+        ts: Date.now(),
+        status: 'pending',
+        tries: 0,
+        err: null,
+        code: 0,
+      },
+    }).catch(() => null);
+
+    return { saved: true, id, shouldSync: true, syncPromise };
+  }
+
+  public async insertTestSms(sender: string, body: string): Promise<boolean> {
+    const { saved, syncPromise } = await this.insertAndTriggerBackgroundSync(sender, body);
+    if (!saved) return false;
+    await syncPromise;
     return true;
   }
 
@@ -1824,10 +1970,12 @@ class DatabaseService {
 
   public async clearAllPayments(): Promise<void> {
     await clearAllNativeMessages();
+    invalidateNativeLookupCaches();
   }
 
   public async clearAllDemoData(): Promise<void> {
     await clearAllNativeMessages();
+    invalidateNativeLookupCaches();
     try {
       localStorage.removeItem(LOCAL_STORAGE_KEYS.WITHDRAWALS);
       localStorage.removeItem(LOCAL_STORAGE_KEYS.LOGS);

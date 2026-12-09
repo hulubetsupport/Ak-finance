@@ -41,22 +41,26 @@ public class Sync {
         return false;
     }
 
-    public static boolean save(Context c, String sender, String body, long ts, String status) {
+    public static long saveAndReturnId(Context c, String sender, String body, long ts, String status) {
         SQLiteDatabase db = Db.get(c).getWritableDatabase();
         Cursor q = db.rawQuery("SELECT id FROM sms WHERE sender=? AND body=? AND ts=?",
                 new String[]{sender, body, String.valueOf(ts)});
         boolean exists = q.moveToFirst();
         q.close();
-        if (exists) return false;
+        if (exists) return -1L;
 
         ContentValues v = new ContentValues();
         v.put("sender", sender);
         v.put("body", body);
         v.put("ts", ts);
         v.put("status", status);
-        db.insert("sms", null, v);
+        long insertedId = db.insert("sms", null, v);
         p(c).edit().putLong("lastSmsAt", ts).putString("lastSmsSender", sender).apply();
-        return true;
+        return insertedId;
+    }
+
+    public static boolean save(Context c, String sender, String body, long ts, String status) {
+        return saveAndReturnId(c, sender, body, ts, status) > 0L;
     }
 
     public static int pending(Context c) {
@@ -101,8 +105,8 @@ public class Sync {
         String qs = "token=" + enc(sp.getString("token", "").trim()) + "&sender=" + enc(sender) + "&message=" + enc(body);
         HttpURLConnection h = (HttpURLConnection) new URL(url + (url.contains("?") ? "&" : "?") + qs).openConnection();
         h.setRequestMethod("GET");
-        h.setConnectTimeout(15000);
-        h.setReadTimeout(30000);
+        h.setConnectTimeout(8000);
+        h.setReadTimeout(12000);
         int code = h.getResponseCode();
         String respBody = "";
         try {
@@ -120,7 +124,7 @@ public class Sync {
         return new SendResult(code, respBody);
     }
 
-    /** Sends all unsent SMS. Returns how many are still unsent. */
+    /** Sends all due unsent SMS in bounded batches. Returns how many remain pending/failed. */
     public static int run(Context c) {
         synchronized (LOCK) {
             SharedPreferences sp = p(c);
@@ -128,25 +132,35 @@ public class Sync {
             String configuredToken = sp.getString("token", "").trim();
             if (!isServer(c) || (configuredUrl.isEmpty() && configuredToken.isEmpty())) return pending(c);
             SQLiteDatabase db = Db.get(c).getWritableDatabase();
-            Cursor q = db.rawQuery("SELECT id,sender,body FROM sms WHERE status IN ('pending','failed') ORDER BY id LIMIT 50", null);
+            long now = System.currentTimeMillis();
+            Cursor q = db.rawQuery(
+                "SELECT id,sender,body,tries FROM sms WHERE status IN ('pending','failed') AND IFNULL(auth_error,0)=0 AND (IFNULL(next_retry_at,0)=0 OR next_retry_at<=?) ORDER BY id LIMIT 15",
+                new String[]{String.valueOf(now)}
+            );
             List<Object[]> rows = new ArrayList<>();
             while (q.moveToNext()) {
-                rows.add(new Object[]{q.getLong(0), q.getString(1), q.getString(2)});
+                rows.add(new Object[]{q.getLong(0), q.getString(1), q.getString(2), q.getInt(3)});
             }
             q.close();
 
+            int okCount = 0;
+            int consecutiveNetErr = 0;
             for (Object[] r : rows) {
                 String st = "failed";
                 String err = null;
                 int code = 0;
+                int prevTries = (Integer) r[3];
                 String respBody = "";
                 String status = "Unknown";
                 String ref = "";
                 String reason = "";
+                boolean isAuthError = false;
+                long nextRetryAt = 0L;
                 try {
                     SendResult res = send(sp, (String) r[1], (String) r[2]);
                     code = res.code;
                     respBody = res.body;
+                    consecutiveNetErr = 0;
                     if (!respBody.isEmpty()) {
                         try {
                             JSONObject j = new JSONObject(respBody);
@@ -162,24 +176,42 @@ public class Sync {
                             || "Ignored".equalsIgnoreCase(status);
                     if (code >= 200 && code < 300 && isAcceptedWebhookStatus) {
                         st = "sent";
+                        okCount++;
                     } else if (code == 401) {
                         err = "Wrong token (HTTP 401)";
+                        isAuthError = true;
                     } else if (code >= 200 && code < 300) {
                         err = "Unexpected webhook reply (" + status + ") instead of Saved/Duplicate/Ignored";
+                        long delayMs = Math.min(300_000L, 15_000L * (1L << Math.min(5, Math.max(0, prevTries))));
+                        nextRetryAt = System.currentTimeMillis() + delayMs;
                     } else {
                         err = "HTTP " + code;
+                        long delayMs = Math.min(300_000L, 15_000L * (1L << Math.min(5, Math.max(0, prevTries))));
+                        nextRetryAt = System.currentTimeMillis() + delayMs;
                     }
                 } catch (Exception e) {
                     err = String.valueOf(e.getMessage());
+                    consecutiveNetErr++;
+                    long delayMs = Math.min(300_000L, 15_000L * (1L << Math.min(5, Math.max(0, prevTries))));
+                    nextRetryAt = System.currentTimeMillis() + delayMs;
                 }
-                db.execSQL("UPDATE sms SET status=?, tries=tries+1, err=?, code=? WHERE id=?",
-                        new Object[]{st, err, code, r[0]});
+                db.execSQL(
+                    "UPDATE sms SET status=?, tries=tries+1, err=?, code=?, next_retry_at=?, auth_error=? WHERE id=?",
+                    new Object[]{st, err, code, nextRetryAt, isAuthError ? 1 : 0, r[0]}
+                );
                 sp.edit().putInt("lastCode", code).putLong("lastCodeAt", System.currentTimeMillis()).apply();
 
                 try {
                     db.execSQL("INSERT OR REPLACE INTO server_result (sms_id, http_code, status, ref, reason, raw, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                             new Object[]{r[0], code, status, ref, reason, respBody, System.currentTimeMillis()});
                 } catch (Exception ignored) {}
+
+                if (isAuthError || consecutiveNetErr >= 2) {
+                    break;
+                }
+            }
+            if (okCount > 0) {
+                sp.edit().putLong("lastSyncOkAt", System.currentTimeMillis()).putInt("lastSyncOkCount", okCount).apply();
             }
             return pending(c);
         }

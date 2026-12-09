@@ -207,7 +207,10 @@ public class MainActivity extends BridgeActivity {
         public String getMessages() {
             try {
                 SQLiteDatabase db = Db.get(activity).getReadableDatabase();
-                Cursor q = db.rawQuery("SELECT id,sender,body,ts,status,tries,err,code FROM sms ORDER BY ts DESC LIMIT 50000", null);
+                Cursor q = db.rawQuery(
+                    "SELECT id,sender,body,ts,status,tries,err,code,IFNULL(next_retry_at,0),IFNULL(auth_error,0) FROM sms ORDER BY ts DESC LIMIT 50000",
+                    null
+                );
                 JSONArray arr = new JSONArray();
                 while (q.moveToNext()) {
                     JSONObject row = new JSONObject();
@@ -219,12 +222,42 @@ public class MainActivity extends BridgeActivity {
                     row.put("tries", q.getInt(5));
                     row.put("err", q.isNull(6) ? JSONObject.NULL : q.getString(6));
                     row.put("code", q.getInt(7));
+                    long nextRetryAt = q.getLong(8);
+                    if (nextRetryAt > 0) row.put("nextRetryAt", nextRetryAt);
+                    if (q.getInt(9) == 1) row.put("authError", true);
                     arr.put(row);
                 }
                 q.close();
                 return arr.toString();
             } catch (Exception e) {
                 return "[]";
+            }
+        }
+
+        @JavascriptInterface
+        public boolean updateMessageStatus(long id, String status, int code, String err) {
+            return updateMessageStatusWithRetry(id, status, code, err, 0L, false, true);
+        }
+
+        @JavascriptInterface
+        public boolean updateMessageStatusWithRetry(long id, String status, int code, String err, long nextRetryAt, boolean authError, boolean incrementTries) {
+            try {
+                SQLiteDatabase db = Db.get(activity).getWritableDatabase();
+                String cleanErr = (err != null && !err.trim().isEmpty()) ? err : null;
+                if (incrementTries) {
+                    db.execSQL(
+                        "UPDATE sms SET status=?, tries=tries+1, err=?, code=?, next_retry_at=?, auth_error=? WHERE id=?",
+                        new Object[]{status, cleanErr, code, nextRetryAt, authError ? 1 : 0, id}
+                    );
+                } else {
+                    db.execSQL(
+                        "UPDATE sms SET status=?, err=?, code=?, next_retry_at=?, auth_error=? WHERE id=?",
+                        new Object[]{status, cleanErr, code, nextRetryAt, authError ? 1 : 0, id}
+                    );
+                }
+                return true;
+            } catch (Exception e) {
+                return false;
             }
         }
 
@@ -322,6 +355,8 @@ public class MainActivity extends BridgeActivity {
                 String lastSmsSender = sp.getString("lastSmsSender", "");
                 int lastCode = sp.getInt("lastCode", 0);
                 long lastCodeAt = sp.getLong("lastCodeAt", 0);
+                long lastSyncOkAt = sp.getLong("lastSyncOkAt", 0);
+                int lastSyncOkCount = sp.getInt("lastSyncOkCount", 0);
 
                 JSONObject obj = new JSONObject();
                 obj.put("smsGranted", sms);
@@ -329,11 +364,20 @@ public class MainActivity extends BridgeActivity {
                 obj.put("lastSmsSender", lastSmsSender);
                 obj.put("lastCode", lastCode);
                 obj.put("lastCodeAt", lastCodeAt);
+                obj.put("lastSyncOkAt", lastSyncOkAt);
+                obj.put("lastSyncOkCount", lastSyncOkCount);
                 obj.put("pending", pending);
                 return obj.toString();
             } catch (Exception e) {
                 return "{\"smsGranted\":false,\"pending\":0,\"lastCode\":0}";
             }
+        }
+
+        @JavascriptInterface
+        public long insertTestSmsWithId(String sender, String body) {
+            long ts = System.currentTimeMillis();
+            boolean server = Sync.isServer(activity);
+            return Sync.saveAndReturnId(activity, sender, body, ts, server ? "pending" : "local");
         }
 
         @JavascriptInterface
@@ -660,6 +704,42 @@ public class MainActivity extends BridgeActivity {
                 SQLiteDatabase db = Db.get(activity).getWritableDatabase();
                 db.execSQL("INSERT OR REPLACE INTO server_result (sms_id, http_code, status, ref, reason, raw, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
                         new Object[]{smsId, httpCode, status != null ? status : "Unknown", ref != null ? ref : "", reason != null ? reason : "", raw != null ? raw : "", System.currentTimeMillis()});
+                return true;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+
+        @JavascriptInterface
+        public boolean saveServerResultsBatch(String json) {
+            if (json == null || json.trim().isEmpty()) return true;
+            try {
+                JSONArray arr = new JSONArray(json);
+                if (arr.length() == 0) return true;
+                SQLiteDatabase db = Db.get(activity).getWritableDatabase();
+                db.beginTransaction();
+                try {
+                    long now = System.currentTimeMillis();
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject item = arr.optJSONObject(i);
+                        if (item == null) continue;
+                        long smsId = item.optLong("smsId", 0L);
+                        if (smsId <= 0L) continue;
+                        int httpCode = item.optInt("httpCode", 200);
+                        String status = item.optString("status", "Saved");
+                        String ref = item.optString("ref", "");
+                        String reason = item.optString("reason", "");
+                        String raw = item.optString("raw", "");
+                        long at = item.optLong("at", now);
+                        db.execSQL(
+                            "INSERT OR REPLACE INTO server_result (sms_id, http_code, status, ref, reason, raw, at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                            new Object[]{smsId, httpCode, status, ref, reason, raw, at}
+                        );
+                    }
+                    db.setTransactionSuccessful();
+                } finally {
+                    db.endTransaction();
+                }
                 return true;
             } catch (Exception e) {
                 return false;

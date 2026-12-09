@@ -15,6 +15,9 @@ import {
   normalizeUsageStatus,
   normalizeManualFtInput,
   hasUnresolvedCbeFt,
+  hasMeaningfulServerResultChange,
+  buildMergedServerResult,
+  formatSyncedToastText,
 } from './hulubetSync.ts';
 import type { PaymentRecord } from '../types/index.ts';
 
@@ -365,3 +368,69 @@ test('extractRecentArrayFromPayload and normalizeHuluBetServerRecord handle { cb
   assert.equal(recent[1].ref, 'DKS1S3RDZF');
   assert.equal(recent[1].usage, 'Sent_Locked');
 });
+
+test('hasMeaningfulServerResultChange skips lastCheckedAt-only updates and detects real usage/ref updates', () => {
+  const existing = {
+    smsId: 10,
+    httpCode: 200,
+    status: 'Saved' as const,
+    ref: 'FT26331V9Y3K',
+    usage: 'Unused' as const,
+    at: 1000,
+  };
+
+  assert.equal(
+    hasMeaningfulServerResultChange(existing, {
+      ref: 'FT26331V9Y3K',
+      usage: 'Unused',
+      lastCheckedAt: 2000,
+    }),
+    false
+  );
+
+  assert.equal(
+    hasMeaningfulServerResultChange(existing, {
+      usage: 'Used',
+      claimed_by: '@player9',
+      lastCheckedAt: 2000,
+    }),
+    true
+  );
+
+  assert.equal(hasMeaningfulServerResultChange(undefined, { usage: 'Unused' }), true);
+});
+
+test('buildMergedServerResult embeds usage and claimed_by inside serialized raw JSON', () => {
+  const merged = buildMergedServerResult(
+    42,
+    {
+      smsId: 42,
+      httpCode: 200,
+      status: 'Saved',
+      raw: '{"status":"Saved","bank":"CBE"}',
+      at: 1000,
+    },
+    {
+      ref: 'FT26331V9Y3K',
+      usage: 'Used',
+      claimed_by: '@user5',
+    },
+    2000
+  );
+
+  assert.equal(merged.ref, 'FT26331V9Y3K');
+  assert.equal(merged.usage, 'Used');
+  assert.equal(merged.claimed_by, '@user5');
+  const parsedRaw = JSON.parse(merged.raw || '{}');
+  assert.equal(parsedRaw.usage, 'Used');
+  assert.equal(parsedRaw.claimed_by, '@user5');
+  assert.equal(parsedRaw.bank, 'CBE');
+});
+
+test('formatSyncedToastText formats concise Synced badge copy', () => {
+  assert.equal(formatSyncedToastText(1, false), 'Synced');
+  assert.equal(formatSyncedToastText(4, false), 'Synced · 4');
+  assert.equal(formatSyncedToastText(1, true), 'Synced');
+  assert.equal(formatSyncedToastText(3, true), 'Synced · 3 ተመሳስሏል');
+});
+

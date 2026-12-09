@@ -7,7 +7,7 @@ import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { db } from './services/db.ts';
 import { PaymentRecord, Account, WithdrawalRecord, AppSettings, TimeRange, MonthlyBudget } from './types/index.ts';
 import { filterPaymentsByTimeRange } from './utils/timeRange.ts';
-import { computeHuluBetOverviewStats } from './utils/hulubetSync.ts';
+import { computeHuluBetOverviewStats, formatSyncedToastText } from './utils/hulubetSync.ts';
 import { computeLedgerSnapshotSignature } from './utils/ledgerCache.ts';
 import { translations } from './utils/i18n.ts';
 import { Header } from './components/Header.tsx';
@@ -15,7 +15,7 @@ import { AccountsCardStack } from './components/AccountsCardStack.tsx';
 import { NetMovementCard } from './components/NetMovementCard.tsx';
 import { PaymentsList, LedgerStatusFilter } from './components/PaymentsList.tsx';
 import { BottomNav, TabId } from './components/BottomNav.tsx';
-import { SmsSimulatorModal } from './components/SmsSimulatorModal.tsx';
+import { SmsSimulatorModal, SmsCaptureResult } from './components/SmsSimulatorModal.tsx';
 import { InsightsTab } from './components/InsightsTab.tsx';
 import { WithdrawalsTab } from './components/WithdrawalsTab.tsx';
 import { EjetaAiTab } from './components/EjetaAiTab.tsx';
@@ -44,8 +44,11 @@ import {
   CloudUpload,
   RefreshCw,
   Zap,
+  CheckCircle2,
+  AlertTriangle,
+  X,
 } from 'lucide-react';
-import { retryNow, startKeepAliveService } from './utils/nativeBridge.ts';
+import { retryNow, startKeepAliveService, getNativeStatus, isAndroidNative } from './utils/nativeBridge.ts';
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<TabId>('home');
@@ -78,7 +81,7 @@ export default function App() {
   const [showBackupModal, setShowBackupModal] = useState(false);
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [showAboutModal, setShowAboutModal] = useState(false);
-  const [syncNotice, setSyncNotice] = useState<string | null>(null);
+  const [syncToast, setSyncToast] = useState<{ message: string; variant: 'ok' | 'warn' } | null>(null);
   const [refreshingServerStatus, setRefreshingServerStatus] = useState(false);
   const [wakingServer, setWakingServer] = useState(false);
 
@@ -94,6 +97,10 @@ export default function App() {
 
   const [hiddenBankIds, setHiddenBankIds] = useState<string[]>(() => db.getHiddenBankIds());
   const lastSnapshotSigRef = useRef<string>('');
+  const syncToastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const isBgQueueRunningRef = useRef(false);
+  const lastSeenNativeSyncAtRef = useRef<number>(0);
+  const nativeSyncInitDoneRef = useRef(false);
 
   const handleSetTimeRange = (range: TimeRange) => {
     setTimeRange(range);
@@ -142,6 +149,69 @@ export default function App() {
     }
   }, []);
 
+  const showSyncToast = useCallback(
+    (message: string, variant: 'ok' | 'warn' = 'ok', durationMs: number = variant === 'ok' ? 2800 : 4500) => {
+      if (syncToastTimerRef.current) {
+        clearTimeout(syncToastTimerRef.current);
+      }
+      setSyncToast({ message, variant });
+      syncToastTimerRef.current = setTimeout(() => {
+        setSyncToast(null);
+        syncToastTimerRef.current = null;
+      }, durationMs);
+    },
+    []
+  );
+
+  const settingsLangRef = useRef<'en' | 'am'>('en');
+  useEffect(() => {
+    if (settings?.language) {
+      settingsLangRef.current = settings.language;
+    }
+  }, [settings?.language]);
+
+  const checkNativeBackgroundSync = useCallback(async () => {
+    if (!isAndroidNative()) return;
+    try {
+      const status = await getNativeStatus();
+      const ts = status.lastSyncOkAt || 0;
+      if (!nativeSyncInitDoneRef.current) {
+        nativeSyncInitDoneRef.current = true;
+        lastSeenNativeSyncAtRef.current = ts;
+        return;
+      }
+      if (ts > lastSeenNativeSyncAtRef.current) {
+        lastSeenNativeSyncAtRef.current = ts;
+        await loadData();
+        showSyncToast(formatSyncedToastText(status.lastSyncOkCount || 1, settingsLangRef.current === 'am'), 'ok');
+      }
+    } catch {}
+  }, [loadData, showSyncToast]);
+
+  const runBackgroundQueueTick = useCallback(
+    async (force: boolean = false) => {
+      if (isBgQueueRunningRef.current) return;
+      isBgQueueRunningRef.current = true;
+      try {
+        const res = await db.processOfflineRetryQueue(force);
+        if (res.synced > 0 || res.failed > 0) {
+          await loadData();
+        }
+        if (res.synced > 0) {
+          showSyncToast(formatSyncedToastText(res.synced, settingsLangRef.current === 'am'), 'ok');
+        }
+        if (res.hasMore && !res.authError) {
+          setTimeout(() => {
+            void runBackgroundQueueTick(false);
+          }, 800);
+        }
+      } finally {
+        isBgQueueRunningRef.current = false;
+      }
+    },
+    [loadData, showSyncToast]
+  );
+
   useEffect(() => {
     loadData();
     startKeepAliveService();
@@ -154,6 +224,7 @@ export default function App() {
         return;
       }
       loadData();
+      void checkNativeBackgroundSync();
     }, 10000);
 
     const handleVisibilityChange = () => {
@@ -162,15 +233,27 @@ export default function App() {
       } else if (document.visibilityState === 'visible') {
         if (!document.activeElement || !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) {
           loadData();
+          void checkNativeBackgroundSync();
         }
-        startKeepAliveService();
       }
     };
 
-    const handleOnline = async () => {
-      await db.processOfflineRetryQueue(true);
-      await db.refreshRecentFromHuluBet();
-      loadData();
+    const handleOnline = () => {
+      void (async () => {
+        const [queueRes, recentRes] = await Promise.allSettled([
+          db.processOfflineRetryQueue(true),
+          db.refreshRecentFromHuluBet(),
+        ]);
+        const synced = queueRes.status === 'fulfilled' ? queueRes.value.synced : 0;
+        const updated = recentRes.status === 'fulfilled' && recentRes.value.ok ? recentRes.value.updatedCount : 0;
+        const totalOk = synced + updated;
+        if (totalOk > 0 || (queueRes.status === 'fulfilled' && queueRes.value.failed > 0)) {
+          await loadData();
+        }
+        if (totalOk > 0) {
+          showSyncToast(formatSyncedToastText(totalOk, settingsLangRef.current === 'am'), 'ok');
+        }
+      })();
     };
 
     window.addEventListener('visibilitychange', handleVisibilityChange);
@@ -180,37 +263,50 @@ export default function App() {
       window.removeEventListener('visibilitychange', handleVisibilityChange);
       window.removeEventListener('online', handleOnline);
     };
-  }, [loadData]);
+  }, [loadData, checkNativeBackgroundSync, showSyncToast]);
 
-  // HuluBet background engine: immediate open recovery + 15s backoff queue flush + 60s /api/recent live poll
+  // HuluBet background engine: non-blocking startup sync + 15s backoff queue flush + 60s /api/recent live poll
   useEffect(() => {
-    const runStartupSync = async () => {
-      await db.processOfflineRetryQueue(true);
-      await db.refreshRecentFromHuluBet();
-      await loadData();
-    };
-    runStartupSync();
+    const startupTimer = setTimeout(() => {
+      void (async () => {
+        const [queueRes, recentRes] = await Promise.allSettled([
+          db.processOfflineRetryQueue(true),
+          db.refreshRecentFromHuluBet(),
+        ]);
+        const synced = queueRes.status === 'fulfilled' ? queueRes.value.synced : 0;
+        const failed = queueRes.status === 'fulfilled' ? queueRes.value.failed : 0;
+        const updated = recentRes.status === 'fulfilled' && recentRes.value.ok ? recentRes.value.updatedCount : 0;
+        if (synced > 0 || failed > 0 || updated > 0) {
+          await loadData();
+        }
+        if (synced + updated > 0) {
+          showSyncToast(formatSyncedToastText(synced + updated, settingsLangRef.current === 'am'), 'ok');
+        }
+      })();
+    }, 180);
 
-    const retryTimer = setInterval(async () => {
-      const res = await db.processOfflineRetryQueue(false);
-      if (res.synced > 0 || res.failed > 0) {
-        loadData();
-      }
+    const retryTimer = setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void runBackgroundQueueTick(false);
     }, 15_000);
 
-    const recentPollTimer = setInterval(async () => {
+    const recentPollTimer = setInterval(() => {
       if (document.visibilityState !== 'visible') return;
-      const res = await db.refreshRecentFromHuluBet();
-      if (res.ok && res.updatedCount > 0) {
-        loadData();
-      }
+      void (async () => {
+        const res = await db.refreshRecentFromHuluBet();
+        if (res.ok && res.updatedCount > 0) {
+          await loadData();
+          showSyncToast(formatSyncedToastText(res.updatedCount, settingsLangRef.current === 'am'), 'ok');
+        }
+      })();
     }, 60_000);
 
     return () => {
+      clearTimeout(startupTimer);
       clearInterval(retryTimer);
       clearInterval(recentPollTimer);
     };
-  }, [loadData]);
+  }, [loadData, runBackgroundQueueTick, showSyncToast]);
 
   useEffect(() => {
     const handleAndroidBack = () => {
@@ -326,8 +422,11 @@ export default function App() {
 
   const handleSyncPayment = async (id: string) => {
     const res = await db.syncPaymentToServer(id);
-    setSyncNotice(res.message);
-    setTimeout(() => setSyncNotice(null), 4000);
+    if (res.ok && !res.needsReview) {
+      showSyncToast(formatSyncedToastText(1, settings.language === 'am'), 'ok');
+    } else {
+      showSyncToast(res.message, 'warn');
+    }
     await loadData();
     return res;
   };
@@ -335,14 +434,16 @@ export default function App() {
   const handleRefreshServerStatus = async () => {
     setRefreshingServerStatus(true);
     try {
-      await db.processOfflineRetryQueue(true);
-      const res = await db.refreshRecentFromHuluBet();
-      if (!res.ok) {
-        setSyncNotice(res.error || 'Could not refresh HuluBet server status.');
+      const [queueRes, recentRes] = await Promise.all([
+        db.processOfflineRetryQueue(true),
+        db.refreshRecentFromHuluBet(),
+      ]);
+      if (!recentRes.ok) {
+        showSyncToast(recentRes.error || 'Could not refresh HuluBet server status.', 'warn');
       } else {
-        setSyncNotice(`HuluBet status refreshed (${res.totalFetched} recent, ${res.updatedCount} matched).`);
+        const total = queueRes.synced + recentRes.updatedCount;
+        showSyncToast(formatSyncedToastText(total > 0 ? total : undefined, settings.language === 'am'), 'ok');
       }
-      setTimeout(() => setSyncNotice(null), 4000);
       await loadData();
     } finally {
       setRefreshingServerStatus(false);
@@ -353,8 +454,9 @@ export default function App() {
     const res = await db.checkTransactionStatus(payment.id, payment.reference);
     await loadData();
     if (!res.ok && res.error) {
-      setSyncNotice(res.error);
-      setTimeout(() => setSyncNotice(null), 4000);
+      showSyncToast(res.error, 'warn');
+    } else if (res.ok) {
+      showSyncToast(formatSyncedToastText(1, settings.language === 'am'), 'ok');
     }
     return res;
   };
@@ -363,8 +465,14 @@ export default function App() {
     setWakingServer(true);
     try {
       const res = await db.wakeAndRetryServerFT(options);
-      setSyncNotice(res.message);
-      setTimeout(() => setSyncNotice(null), 4500);
+      showSyncToast(
+        res.ok
+          ? res.refreshedUpdated > 0
+            ? formatSyncedToastText(res.refreshedUpdated, settings.language === 'am')
+            : res.message
+          : res.message,
+        res.ok ? 'ok' : 'warn'
+      );
       await loadData();
       return res;
     } finally {
@@ -381,8 +489,7 @@ export default function App() {
   }) => {
     const res = await db.bindManualCbeFtToServer(params);
     if (res.message) {
-      setSyncNotice(res.message);
-      setTimeout(() => setSyncNotice(null), 4500);
+      showSyncToast(res.serverSynced ? formatSyncedToastText(1, settings.language === 'am') : res.message, res.ok ? 'ok' : 'warn');
     }
     await loadData();
     return res;
@@ -392,38 +499,49 @@ export default function App() {
     let synced = 0;
     let needsReview = 0;
     let failed = 0;
-    for (const id of ids) {
-      const res = await db.syncPaymentToServer(id);
-      if (res.ok) {
-        if (res.needsReview) needsReview++;
-        else synced++;
-      } else {
-        failed++;
-        if (res.authError) {
-          setSyncNotice(res.message);
-          setTimeout(() => setSyncNotice(null), 5000);
-          await loadData();
-          return;
+    let authErrMsg: string | null = null;
+    const CONCURRENCY = 3;
+    for (let i = 0; i < ids.length; i += CONCURRENCY) {
+      const chunk = ids.slice(i, i + CONCURRENCY);
+      const results = await Promise.all(chunk.map(id => db.syncPaymentToServer(id)));
+      for (const res of results) {
+        if (res.ok) {
+          if (res.needsReview) needsReview++;
+          else synced++;
+        } else {
+          failed++;
+          if (res.authError && !authErrMsg) {
+            authErrMsg = res.message;
+          }
         }
       }
+      if (authErrMsg) break;
     }
-    setSyncNotice(
-      `Sync complete: ${synced} synced${needsReview ? `, ${needsReview} needs review` : ''}${failed ? `, ${failed} queued for retry` : ''}.`
-    );
-    setTimeout(() => setSyncNotice(null), 5000);
+    if (authErrMsg) {
+      showSyncToast(authErrMsg, 'warn');
+    } else if (synced > 0 && failed === 0 && needsReview === 0) {
+      showSyncToast(formatSyncedToastText(synced, settings.language === 'am'), 'ok');
+    } else {
+      showSyncToast(
+        `Synced ${synced}${needsReview ? `, ${needsReview} needs review` : ''}${failed ? `, ${failed} queued for retry` : ''}`,
+        failed > 0 || needsReview > 0 ? 'warn' : 'ok'
+      );
+    }
     await loadData();
   };
 
   const handleBulkSync = async () => {
     const res = await db.syncAllLocalToServer();
     if (res.error) {
-      setSyncNotice(res.error);
+      showSyncToast(res.error, 'warn');
+    } else if (res.synced > 0 && res.failed === 0 && res.needsReview === 0) {
+      showSyncToast(formatSyncedToastText(res.synced, settings.language === 'am'), 'ok');
     } else {
-      setSyncNotice(
-        `Synced ${res.synced}${res.needsReview ? ` · Needs review ${res.needsReview}` : ''}${res.failed ? ` · Queued/Retry ${res.failed}` : ''}`
+      showSyncToast(
+        `Synced ${res.synced}${res.needsReview ? ` · Needs review ${res.needsReview}` : ''}${res.failed ? ` · Queued/Retry ${res.failed}` : ''}`,
+        res.failed > 0 || res.needsReview > 0 ? 'warn' : 'ok'
       );
     }
-    setTimeout(() => setSyncNotice(null), 5000);
     await loadData();
     return res;
   };
@@ -431,11 +549,9 @@ export default function App() {
   const handleAiParsePayment = async (id: string) => {
     const res = await db.parseUnknownSmsWithAi(id);
     if (!res.ok) {
-      setSyncNotice(res.error || 'Gemini AI parsing failed.');
-      setTimeout(() => setSyncNotice(null), 4000);
+      showSyncToast(res.error || 'Gemini AI parsing failed.', 'warn');
     } else {
-      setSyncNotice('Gemini AI extracted transaction fields and saved to local cache.');
-      setTimeout(() => setSyncNotice(null), 4000);
+      showSyncToast('Gemini AI extracted transaction fields and saved to local cache.', 'ok');
     }
     await loadData();
     return res;
@@ -617,14 +733,6 @@ export default function App() {
         />
 
         <main className="flex-1 w-full max-w-6xl mx-auto px-4 sm:px-6 py-4 space-y-4">
-          {syncNotice && (
-            <div className="bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-xl px-4 py-2.5 text-xs font-semibold flex items-center justify-between gap-2">
-              <span>{syncNotice}</span>
-              <button type="button" onClick={() => setSyncNotice(null)} className="text-emerald-700 hover:text-emerald-950 font-bold">
-                ✕
-              </button>
-            </div>
-          )}
 
           {/* TAB 1: OVERVIEW */}
           {currentTab === 'home' && (
@@ -1006,7 +1114,21 @@ export default function App() {
         isOpen={showSimulator}
         onClose={() => setShowSimulator(false)}
         settings={settings}
-        onSmsProcessed={loadData}
+        onSmsProcessed={(capture?: SmsCaptureResult) => {
+          void loadData();
+          if (capture?.shouldSync && capture.syncPromise) {
+            void capture.syncPromise.then(async res => {
+              await loadData();
+              if (res?.ok && !res.needsReview) {
+                showSyncToast(formatSyncedToastText(1, settings.language === 'am'), 'ok');
+              } else if (res?.ok && res.needsReview) {
+                showSyncToast(res.message, 'warn');
+              } else if (res && !res.ok && res.status === 'AuthError') {
+                showSyncToast(res.message, 'warn');
+              }
+            });
+          }
+        }}
       />
 
       <SearchModal
@@ -1090,6 +1212,40 @@ export default function App() {
             }
           }}
         />
+      )}
+
+      {syncToast && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="sync-toast"
+          className="fixed bottom-20 left-1/2 -translate-x-1/2 lg:left-auto lg:translate-x-0 lg:right-6 lg:bottom-6 z-[60] pointer-events-none px-4 w-full max-w-sm lg:w-auto flex justify-center lg:justify-end"
+        >
+          <div
+            className={`pointer-events-auto inline-flex items-center gap-2 px-4 py-2.5 rounded-xl text-xs font-semibold shadow-lg transition-all ${
+              syncToast.variant === 'ok'
+                ? 'bg-emerald-600 text-white border border-emerald-500 shadow-emerald-950/20'
+                : 'bg-amber-600 text-white border border-amber-500 shadow-amber-950/20'
+            }`}
+          >
+            {syncToast.variant === 'ok' ? (
+              <CheckCircle2 size={15} className="shrink-0 text-white" />
+            ) : (
+              <AlertTriangle size={15} className="shrink-0 text-white" />
+            )}
+            <span className="truncate">{syncToast.message}</span>
+            {syncToast.variant === 'warn' && (
+              <button
+                type="button"
+                onClick={() => setSyncToast(null)}
+                aria-label="Dismiss notification"
+                className="ml-1 text-white/80 hover:text-white shrink-0"
+              >
+                <X size={13} />
+              </button>
+            )}
+          </div>
+        </div>
       )}
     </div>
   );

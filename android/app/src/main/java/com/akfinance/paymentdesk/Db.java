@@ -15,12 +15,22 @@ public class Db extends SQLiteOpenHelper {
     }
 
     Db(Context c) {
-        super(c, "ejeta.db", null, 4);
+        super(c, "ejeta.db", null, 5);
+    }
+
+    @Override
+    public void onConfigure(SQLiteDatabase db) {
+        super.onConfigure(db);
+        try {
+            db.enableWriteAheadLogging();
+        } catch (Exception ignored) {}
     }
 
     @Override
     public void onCreate(SQLiteDatabase d) {
-        d.execSQL("CREATE TABLE sms(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, body TEXT, ts INTEGER, status TEXT, tries INTEGER DEFAULT 0, err TEXT, code INTEGER DEFAULT 0, amount_santim INTEGER)");
+        d.execSQL("CREATE TABLE sms(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT, body TEXT, ts INTEGER, status TEXT, tries INTEGER DEFAULT 0, err TEXT, code INTEGER DEFAULT 0, amount_santim INTEGER, next_retry_at INTEGER DEFAULT 0, auth_error INTEGER DEFAULT 0)");
+        d.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_status ON sms(status)");
+        d.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_ts ON sms(ts DESC)");
         d.execSQL("CREATE TABLE withdrawals(id INTEGER PRIMARY KEY AUTOINCREMENT, amount REAL, ts INTEGER, note TEXT, amount_santim INTEGER)");
         d.execSQL("CREATE TABLE IF NOT EXISTS opening_balances(bank TEXT PRIMARY KEY, amount REAL, updated_at INTEGER, amount_santim INTEGER)");
         d.execSQL("CREATE TABLE IF NOT EXISTS sms_overrides(sms_id INTEGER PRIMARY KEY, counterparty TEXT, direction TEXT, note TEXT, is_hidden INTEGER DEFAULT 0, tag TEXT, updated_at INTEGER)");
@@ -52,6 +62,18 @@ public class Db extends SQLiteOpenHelper {
             } catch (Exception ignored) {}
             try {
                 d.execSQL("ALTER TABLE opening_balances ADD COLUMN amount_santim INTEGER");
+            } catch (Exception ignored) {}
+        }
+        if (oldVersion < 5) {
+            try {
+                d.execSQL("ALTER TABLE sms ADD COLUMN next_retry_at INTEGER DEFAULT 0");
+            } catch (Exception ignored) {}
+            try {
+                d.execSQL("ALTER TABLE sms ADD COLUMN auth_error INTEGER DEFAULT 0");
+            } catch (Exception ignored) {}
+            try {
+                d.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_status ON sms(status)");
+                d.execSQL("CREATE INDEX IF NOT EXISTS idx_sms_ts ON sms(ts DESC)");
             } catch (Exception ignored) {}
         }
     }

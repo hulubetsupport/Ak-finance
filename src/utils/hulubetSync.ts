@@ -491,3 +491,113 @@ export function computeHuluBetOverviewStats(payments: PaymentRecord[]): HuluBetO
     latestCbeBalance,
   };
 }
+
+export interface MergeableServerResult {
+  smsId: number;
+  httpCode: number;
+  status: 'Saved' | 'Duplicate' | 'Ignored' | 'Unknown';
+  ref?: string;
+  v2?: string;
+  reason?: string;
+  raw?: string;
+  at: number;
+  bank?: string;
+  type?: string;
+  amount?: number;
+  balance?: number;
+  agent?: string;
+  usage?: HuluBetUsageStatus;
+  claimed_by?: string;
+  claimed_txn_id?: string;
+  needsReview?: boolean;
+  needsReviewReason?: string;
+  lastCheckedAt?: number;
+}
+
+/**
+ * Check whether applying `patch` changes any meaningful server field (ignoring `lastCheckedAt`).
+ * Prevents redundant SQLite writes, localStorage serialization, and full-ledger UI re-renders.
+ */
+export function hasMeaningfulServerResultChange(
+  prev: Partial<MergeableServerResult> | undefined,
+  patch: Partial<MergeableServerResult>
+): boolean {
+  if (!prev) return true;
+  if (patch.ref && patch.ref !== prev.ref) return true;
+  if (patch.v2 && patch.v2 !== prev.v2) return true;
+  if (patch.bank && patch.bank !== prev.bank) return true;
+  if (patch.type && patch.type !== prev.type) return true;
+  if (patch.amount !== undefined && patch.amount !== prev.amount) return true;
+  if (patch.balance !== undefined && patch.balance !== prev.balance) return true;
+  if (patch.agent && patch.agent !== prev.agent) return true;
+  if (patch.usage && patch.usage !== prev.usage) return true;
+  if (patch.claimed_by !== undefined && patch.claimed_by !== prev.claimed_by) return true;
+  if (patch.claimed_txn_id !== undefined && patch.claimed_txn_id !== prev.claimed_txn_id) return true;
+  if (patch.needsReview !== undefined && patch.needsReview !== prev.needsReview) return true;
+  if (patch.needsReviewReason !== undefined && patch.needsReviewReason !== prev.needsReviewReason) return true;
+  if (patch.status && patch.status !== prev.status) return true;
+  return false;
+}
+
+/**
+ * Merge a server patch into an existing serverResult entry while preserving serialized fields in `raw`
+ * so SQLite rows on Android retain usage/claimed_by/v2 metadata cleanly across restarts.
+ */
+export function buildMergedServerResult(
+  smsId: number,
+  prev: Partial<MergeableServerResult> | undefined,
+  patch: Partial<MergeableServerResult>,
+  now: number = Date.now()
+): MergeableServerResult {
+  const base: MergeableServerResult = {
+    smsId,
+    httpCode: 200,
+    status: 'Saved',
+    at: now,
+    ...(prev || {}),
+  };
+
+  const merged: MergeableServerResult = {
+    ...base,
+    ...patch,
+    smsId,
+    ref: patch.ref || base.ref || '',
+    v2: patch.v2 || base.v2,
+    at: patch.at ?? base.at ?? now,
+  };
+
+  let parsedRaw: Record<string, unknown> = {};
+  if (base.raw) {
+    try {
+      const obj = JSON.parse(base.raw);
+      if (obj && typeof obj === 'object') parsedRaw = obj as Record<string, unknown>;
+    } catch {}
+  }
+  const mergedRawObj: Record<string, unknown> = {
+    ...parsedRaw,
+    ...(merged.ref ? { ref: merged.ref } : {}),
+    ...(merged.v2 ? { v2: merged.v2 } : {}),
+    ...(merged.bank ? { bank: merged.bank } : {}),
+    ...(merged.type ? { type: merged.type } : {}),
+    ...(merged.amount !== undefined ? { amount: merged.amount } : {}),
+    ...(merged.balance !== undefined ? { balance: merged.balance } : {}),
+    ...(merged.agent ? { agent: merged.agent } : {}),
+    ...(merged.usage ? { usage: merged.usage } : {}),
+    ...(merged.claimed_by ? { claimed_by: merged.claimed_by } : {}),
+    ...(merged.claimed_txn_id ? { claimed_txn_id: merged.claimed_txn_id } : {}),
+    ...(merged.needsReview !== undefined ? { needsReview: merged.needsReview } : {}),
+    ...(merged.needsReviewReason ? { needsReviewReason: merged.needsReviewReason } : {}),
+    status: merged.status || 'Saved',
+  };
+  merged.raw = JSON.stringify(mergedRawObj);
+  return merged;
+}
+
+export function formatSyncedToastText(count: number = 1, isAmharic: boolean = false): string {
+  const safeCount = Math.max(0, Math.floor(count));
+  if (isAmharic) {
+    return safeCount > 1 ? `Synced · ${safeCount} ተመሳስሏል` : 'Synced';
+  }
+  return safeCount > 1 ? `Synced · ${safeCount}` : 'Synced';
+}
+

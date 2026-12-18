@@ -137,12 +137,13 @@ export const BANK_BRANDS: Record<string, BankBrand> = {
     name: 'eBirr',
     shortCode: 'EBR',
     fullName: 'eBirr Mobile Money',
-    primaryColor: '#0284C7',
-    accentColor: '#BAE6FD',
-    gradientClass: 'from-[#075985] via-[#0284C7] to-[#0EA5E9]',
-    badgeClass: 'bg-sky-950/40 text-sky-100 border-sky-300/40',
+    primaryColor: '#169641',
+    accentColor: '#BBF7D0',
+    gradientClass: 'from-[#106B2E] via-[#169641] to-[#22C55E]',
+    badgeClass: 'bg-green-950/40 text-green-100 border-green-300/40',
     patternType: 'dots',
-    defaultSenders: ['eBirr', 'EBIRR'],
+    logoUrl: '/assets/aistudio/images__4__b528dec8.png',
+    defaultSenders: ['eBirr', 'EBIRR', 'EBIRR-KAAFI', 'EBIRR-COOPay'],
     receiptHint: 'receipt.ebirr.com/{tenant}/{token}',
   },
   'ZamZam Bank': {
@@ -166,6 +167,7 @@ export const BANK_BRANDS: Record<string, BankBrand> = {
     gradientClass: 'from-[#581C87] via-[#7E22CE] to-[#A855F7]',
     badgeClass: 'bg-purple-950/40 text-purple-100 border-purple-300/40',
     patternType: 'guilloche',
+    logoUrl: '/assets/aistudio/unnamed_7fff1002.png',
     defaultSenders: ['CBEBirr', 'CBE_Birr', 'CBE Birr'],
     receiptHint: 'cbepay1.cbe.com.et/aureceipt?TID={tid}',
   },
@@ -197,13 +199,14 @@ export const BANK_BRANDS: Record<string, BankBrand> = {
     name: 'M-Pesa',
     shortCode: 'MPS',
     fullName: 'Safaricom M-Pesa Ethiopia',
-    primaryColor: '#DC2626',
+    primaryColor: '#16A34A',
     accentColor: '#FECACA',
-    gradientClass: 'from-[#991B1B] via-[#DC2626] to-[#EF4444]',
-    badgeClass: 'bg-red-950/40 text-red-100 border-red-300/40',
+    gradientClass: 'from-[#0E6030] via-[#16A34A] to-[#22C55E]',
+    badgeClass: 'bg-emerald-950/40 text-emerald-100 border-emerald-300/40',
     patternType: 'dots',
+    logoUrl: '/assets/aistudio/images__2__44b668db.png',
     defaultSenders: ['M-PESA', 'MPESA'],
-    receiptHint: 'm-pesabusiness.safaricom.et',
+    receiptHint: 'm-pesabusiness.safaricom.et/receipt/{ref}',
   },
   'Tsedey Bank': {
     name: 'Tsedey Bank',
@@ -337,12 +340,12 @@ export const BANK_PRESETS = [
   { name: 'Bank of Abyssinia', shortCode: 'BOA', senders: 'BOA, Abyssinia', color: '#E49600', logoUrl: '/assets/aistudio/images__1__4__6fad4b0d.jpg', accent: 'gold' },
   { name: 'Zemen Bank', shortCode: 'ZMN', senders: 'Zemen, ZemenBank', color: '#BE123C', logoUrl: '', accent: 'red' },
   { name: 'Siinqee Bank', shortCode: 'SNQ', senders: 'Siinqee, Sinqee', color: '#0D9488', logoUrl: '', accent: 'emerald' },
-  { name: 'eBirr', shortCode: 'EBR', senders: 'eBirr, EBIRR', color: '#0284C7', logoUrl: '', accent: 'blue' },
+  { name: 'eBirr', shortCode: 'EBR', senders: 'eBirr, EBIRR, EBIRR-KAAFI, EBIRR-COOPay', color: '#169641', logoUrl: '/assets/aistudio/images__4__b528dec8.png', accent: 'emerald' },
   { name: 'ZamZam Bank', shortCode: 'ZAM', senders: 'ZamZam, ZamZamBank', color: '#15803D', logoUrl: '', accent: 'emerald' },
-  { name: 'CBE Birr', shortCode: 'CBR', senders: 'CBEBirr, CBE_Birr', color: '#7E22CE', logoUrl: '', accent: 'purple' },
+  { name: 'CBE Birr', shortCode: 'CBR', senders: 'CBEBirr, CBE_Birr', color: '#7E22CE', logoUrl: '/assets/aistudio/unnamed_7fff1002.png', accent: 'purple' },
   { name: 'Bunna Bank', shortCode: 'BNA', senders: 'Bunna, BunnaBank', color: '#78350F', logoUrl: '', accent: 'amber' },
   { name: 'Wegagen Bank', shortCode: 'WGG', senders: 'Wegagen, WegagenBank', color: '#C2410C', logoUrl: '', accent: 'amber' },
-  { name: 'M-Pesa', shortCode: 'MPS', senders: 'M-PESA, MPESA', color: '#DC2626', logoUrl: '', accent: 'red' },
+  { name: 'M-Pesa', shortCode: 'MPS', senders: 'M-PESA, MPESA', color: '#16A34A', logoUrl: '/assets/aistudio/images__2__44b668db.png', accent: 'emerald' },
   { name: 'Tsedey Bank', shortCode: 'TSD', senders: 'Tsedey, TSEDEY', color: '#009A93', logoUrl: '/assets/aistudio/images__1__5__5d32e7a8.jpg', accent: 'emerald' },
   { name: 'Coop Bank', shortCode: 'COP', senders: 'CoopBank, COOP', color: '#0F766E', logoUrl: '', accent: 'indigo' },
   { name: 'Abay Bank', shortCode: 'ABY', senders: 'AbayBank, Abay', color: '#047857', logoUrl: '', accent: 'emerald' },
@@ -353,13 +356,39 @@ export const BANK_PRESETS = [
 export function getBankBrand(bankName: string): BankBrand {
   if (!bankName) return DEFAULT_BRAND;
   const upper = bankName.trim().toUpperCase();
+  const entries = Object.entries(BANK_BRANDS);
 
-  for (const [key, brand] of Object.entries(BANK_BRANDS)) {
-    const kUpper = key.toUpperCase();
-    if (upper === kUpper || upper.includes(kUpper) || kUpper.includes(upper)) {
+  // Pass 1: Exact match against key, brand name, shortCode, or defaultSenders
+  for (const [key, brand] of entries) {
+    if (
+      upper === key.toUpperCase() ||
+      upper === brand.name.toUpperCase() ||
+      upper === brand.shortCode.toUpperCase() ||
+      brand.defaultSenders?.some((s) => s.toUpperCase() === upper)
+    ) {
       return brand;
     }
   }
+
+  // Pass 2: Longest key/name contained inside input bankName (e.g. "CBE Birr" before "CBE", "eBirr Mobile Money" -> "eBirr")
+  const byLongestKey = [...entries].sort((a, b) => b[0].length - a[0].length);
+  for (const [key, brand] of byLongestKey) {
+    const kUpper = key.toUpperCase();
+    const nUpper = brand.name.toUpperCase();
+    if (upper.includes(kUpper) || upper.includes(nUpper)) {
+      return brand;
+    }
+  }
+
+  // Pass 3: Word-boundary prefix match when input is shorter than key (prevents "TELEBIRR" matching "EBIRR")
+  const escaped = upper.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const wordRegex = new RegExp(`(?:^|[\\s_-])${escaped}(?:$|[\\s_-])`);
+  for (const [key, brand] of byLongestKey) {
+    if (wordRegex.test(key.toUpperCase()) || wordRegex.test(brand.fullName.toUpperCase())) {
+      return brand;
+    }
+  }
+
   return {
     ...DEFAULT_BRAND,
     name: bankName,
@@ -367,3 +396,4 @@ export function getBankBrand(bankName: string): BankBrand {
     fullName: bankName,
   };
 }
+

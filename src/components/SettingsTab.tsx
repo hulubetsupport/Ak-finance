@@ -65,6 +65,15 @@ const COMMON_BANKS = [
 ];
 
 const DRAFT_KEY = 'ak_settings_draft_v3';
+const TEST_SERVER_URL_KEY = 'ak_test_server_url_v1';
+
+function readRememberedTestServerUrl(): string {
+  try {
+    const val = (localStorage.getItem(TEST_SERVER_URL_KEY) || '').trim();
+    if (val && val !== DEFAULT_HULUBET_SERVER_URL) return val;
+  } catch {}
+  return '';
+}
 
 export const SettingsTab: React.FC<SettingsTabProps> = ({
   settings,
@@ -99,6 +108,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
           aiEnabled: parsed.aiEnabled ?? settings.aiEnabled ?? true,
           aiAutoParseUnknown: parsed.aiAutoParseUnknown ?? settings.aiAutoParseUnknown ?? false,
           aiModel: resolveAllowedAiModel(parsed.aiModel ?? settings.aiModel),
+          aiProxyUrl: parsed.aiProxyUrl ?? settings.aiProxyUrl ?? '',
         };
       }
     } catch {}
@@ -115,6 +125,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
       aiEnabled: settings.aiEnabled ?? true,
       aiAutoParseUnknown: settings.aiAutoParseUnknown ?? false,
       aiModel: resolveAllowedAiModel(settings.aiModel),
+      aiProxyUrl: settings.aiProxyUrl || '',
     };
   });
 
@@ -134,6 +145,8 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
   const [showAddSenderModal, setShowAddSenderModal] = useState(false);
   const [newSenderCode, setNewSenderCode] = useState('');
   const [newSenderBank, setNewSenderBank] = useState('Telebirr');
+  const [rememberedTestUrl, setRememberedTestUrl] = useState<string>(() => readRememberedTestServerUrl());
+  const serverUrlInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     const refreshMeta = async () => {
@@ -162,6 +175,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         aiEnabled: settings.aiEnabled ?? true,
         aiAutoParseUnknown: settings.aiAutoParseUnknown ?? false,
         aiModel: resolveAllowedAiModel(settings.aiModel),
+        aiProxyUrl: settings.aiProxyUrl || '',
       }));
     }
   }, [
@@ -177,6 +191,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     settings.aiEnabled,
     settings.aiAutoParseUnknown,
     settings.aiModel,
+    settings.aiProxyUrl,
   ]);
 
   const saveDraftLocally = (data: typeof formData) => {
@@ -200,7 +215,10 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         deviceRole: dataToSave.deviceRole,
         deviceLabel: dataToSave.deviceLabel.trim() || (dataToSave.deviceRole === 'owner' ? 'Owner' : 'Agent 1'),
         roleTokens: updatedRoleTokens,
-        allowedSenders: sendersList.length > 0 ? sendersList : ['CBE', '127', 'Telebirr', 'AwashBank', 'Dashen', 'BOA'],
+        allowedSenders:
+          sendersList.length > 0
+            ? sendersList
+            : ['CBE', '127', 'Telebirr', 'CBEBirr', 'eBirr', 'EBIRR-KAAFI', 'EBIRR-COOPay', 'M-PESA', 'MPESA', 'AwashBank', 'Dashen', 'BOA'],
         mode: dataToSave.mode,
         retryIntervalSeconds: Number(dataToSave.retryIntervalSeconds) || 15,
         excludeHiddenFromTotal: dataToSave.excludeHiddenFromTotal,
@@ -208,6 +226,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         aiEnabled: dataToSave.aiEnabled,
         aiAutoParseUnknown: dataToSave.aiAutoParseUnknown,
         aiModel: dataToSave.aiModel,
+        aiProxyUrl: dataToSave.aiProxyUrl.trim(),
       });
       isDirtyRef.current = false;
       setSaveStatus('saved');
@@ -228,6 +247,16 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
 
   const handleFieldChange = (field: keyof typeof formData, value: any) => {
     const updated = { ...formData, [field]: value };
+    if (field === 'serverUrl') {
+      const candidate = String(value || '').trim();
+      if (candidate && candidate !== DEFAULT_HULUBET_SERVER_URL && /^https?:\/\//i.test(candidate)) {
+        try {
+          localStorage.setItem(TEST_SERVER_URL_KEY, candidate);
+          setRememberedTestUrl(candidate);
+        } catch {}
+      }
+      setTestConnResult(null);
+    }
     if (field === 'secretKey') {
       updated.roleTokens = {
         ...updated.roleTokens,
@@ -237,6 +266,34 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
     }
     setFormData(updated);
     triggerDebouncedAutoSave(updated);
+  };
+
+  const isUsingProductionUrl =
+    normalizeDefaultHuluBetUrl(formData.serverUrl).toLowerCase() === DEFAULT_HULUBET_SERVER_URL.toLowerCase();
+
+  const handleUseProductionUrl = () => {
+    const updated = { ...formData, serverUrl: DEFAULT_HULUBET_SERVER_URL };
+    setTestConnResult(null);
+    setFormData(updated);
+    if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+    performSave(updated);
+  };
+
+  const handleUseTestServer = () => {
+    const savedTest = readRememberedTestServerUrl() || rememberedTestUrl;
+    if (savedTest) {
+      const updated = { ...formData, serverUrl: savedTest };
+      setTestConnResult(null);
+      setFormData(updated);
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      performSave(updated);
+    } else {
+      const updated = { ...formData, serverUrl: '' };
+      setTestConnResult(null);
+      setFormData(updated);
+      saveDraftLocally(updated);
+      setTimeout(() => serverUrlInputRef.current?.focus(), 20);
+    }
   };
 
   const handleSwitchDeviceRole = (nextRole: DeviceRoleType) => {
@@ -426,6 +483,51 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             </details>
           </div>
 
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <label htmlFor="settings-ai-proxy-url" className="text-xs font-semibold text-slate-700">
+                AI Backend URL (For Android APK)
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    try {
+                      const origin = new URL(formData.serverUrl.trim() || DEFAULT_HULUBET_SERVER_URL).origin;
+                      handleFieldChange('aiProxyUrl', origin);
+                    } catch {}
+                  }}
+                  className="px-2 py-0.5 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-100"
+                >
+                  Use Verify Server
+                </button>
+                {formData.aiProxyUrl && (
+                  <button
+                    type="button"
+                    onClick={() => handleFieldChange('aiProxyUrl', '')}
+                    className="px-2 py-0.5 rounded-md border border-slate-200 bg-white text-[11px] font-semibold text-slate-500 hover:bg-slate-100"
+                  >
+                    Clear (Web)
+                  </button>
+                )}
+              </div>
+            </div>
+            <input
+              id="settings-ai-proxy-url"
+              type="url"
+              value={formData.aiProxyUrl}
+              onChange={e => handleFieldChange('aiProxyUrl', e.target.value)}
+              onBlur={handleBlur}
+              placeholder="Same origin on web, or https://your-server.com for APK"
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:border-[#0F4C3A]"
+            />
+            <p className="text-[11px] text-slate-500">
+              {isAm
+                ? 'በስልክ APK ላይ ከሰራ GEMINI_API_KEY ያለበትን backend URL እዚህ ያስገቡ (በዌብ ላይ ባዶ መተው ይቻላል)።'
+                : 'Leave blank on web. On Android APK, point to your Ak Finance web URL or Verify Server hosting /api/ai.'}
+            </p>
+          </div>
+
           <label className="flex items-start gap-2.5 p-2.5 rounded-lg bg-white border border-slate-200 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -553,11 +655,38 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
             )}
           </div>
 
-          <div className="space-y-1">
-            <label htmlFor="settings-server-url" className="text-xs font-semibold text-slate-700">
-              Server URL
-            </label>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-1.5">
+              <label htmlFor="settings-server-url" className="text-xs font-semibold text-slate-700">
+                Server URL
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={handleUseProductionUrl}
+                  className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    isUsingProductionUrl
+                      ? 'bg-[#0F4C3A] border-[#0F4C3A] text-white'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  Production Server
+                </button>
+                <button
+                  type="button"
+                  onClick={handleUseTestServer}
+                  className={`px-2 py-0.5 rounded-md border text-[11px] font-semibold whitespace-nowrap transition-colors ${
+                    !isUsingProductionUrl
+                      ? 'bg-[#0F4C3A] border-[#0F4C3A] text-white'
+                      : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-100'
+                  }`}
+                >
+                  {rememberedTestUrl ? 'Saved Test Server' : 'Test / Staging URL'}
+                </button>
+              </div>
+            </div>
             <input
+              ref={serverUrlInputRef}
               id="settings-server-url"
               type="url"
               value={formData.serverUrl}
@@ -566,6 +695,9 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-xs font-mono text-slate-900 focus:outline-none focus:border-[#0F4C3A]"
               placeholder={DEFAULT_HULUBET_SERVER_URL}
             />
+            <p className="text-[11px] text-slate-500">
+              Auto-forwards Telebirr, CBE, CBE Birr, eBirr (KAAFI/COOPay) &amp; M-Pesa SMS to <span className="font-mono">/webhook/sms</span>.
+            </p>
           </div>
 
           <div className="space-y-1.5">

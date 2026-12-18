@@ -18,6 +18,7 @@ import {
   hasMeaningfulServerResultChange,
   buildMergedServerResult,
   formatSyncedToastText,
+  resolveAiApiEndpoint,
 } from './hulubetSync.ts';
 import type { PaymentRecord } from '../types/index.ts';
 
@@ -433,4 +434,128 @@ test('formatSyncedToastText formats concise Synced badge copy', () => {
   assert.equal(formatSyncedToastText(1, true), 'Synced');
   assert.equal(formatSyncedToastText(3, true), 'Synced · 3 ተመሳስሏል');
 });
+
+test('isTelebirrOrCbeSms accepts CBE Birr, eBirr (KAAFI/COOPay), and M-Pesa for verify-server sync', () => {
+  assert.equal(
+    isTelebirrOrCbeSms('EBIRR-KAAFI', 'Id: 802979534561, You sent ETB5, Your Balance is ETB15.94'),
+    true
+  );
+  assert.equal(
+    isTelebirrOrCbeSms('EBIRR-COOPay', 'Ref:3033647937 Confirmed. ETB2 Received from BILAL'),
+    true
+  );
+  assert.equal(
+    isTelebirrOrCbeSms('MPESA', '400.00 ብር ለAbenezer Hailu Chaka በ 18/12/26 በ1:27 PM ላይ ልከዋል።'),
+    true
+  );
+  assert.equal(
+    isTelebirrOrCbeSms('CBEBirr', 'ዉድ ደንበኛ 5.00Br. ለ BILAL SEID በደረሰኝ ቁጥር DLI21ZD3IES ልከዋል።'),
+    true
+  );
+});
+
+test('extractRecentArrayFromPayload and computeHuluBetOverviewStats support cbebirr, ebirr, and mpesa wallets', () => {
+  const recent = extractRecentArrayFromPayload({
+    cbebirr: [{ ref_no: 'DLI21ZD3IES', tx_type: 'Sent', amount: '5.00', status: 'Sent_Locked' }],
+    ebirr: [{ ref_no: '3033647937', tx_type: 'Received', amount: '2.00', status: 'Unused' }],
+    mpesa: [{ ref_no: 'ULI83GY8SE', tx_type: 'Sent', amount: '400.00', status: 'Payout_Verified' }],
+  });
+  assert.equal(recent.length, 3);
+  assert.equal(recent[0].bank, 'CBE Birr');
+  assert.equal(recent[1].bank, 'eBirr');
+  assert.equal(recent[2].bank, 'M-Pesa');
+
+  const stats = computeHuluBetOverviewStats([
+    {
+      id: '10',
+      senderAddress: 'CBEBirr',
+      bank: 'CBE Birr',
+      type: 'sent',
+      category: 'transfer',
+      amount: 5,
+      currency: 'ETB',
+      counterparty: 'BILAL SEID',
+      reference: 'DLI21ZD3IES',
+      balance: 12.06,
+      rawMessage: 'cbe birr',
+      timestamp: 5000,
+      date: '',
+      syncStatus: 'sent',
+      retryCount: 0,
+      source: 'sms',
+    },
+    {
+      id: '11',
+      senderAddress: 'EBIRR-KAAFI',
+      bank: 'eBirr',
+      type: 'sent',
+      category: 'transfer',
+      amount: 5,
+      currency: 'ETB',
+      counterparty: 'BILAL SEID ABDU',
+      reference: '802979534561',
+      balance: 15.94,
+      rawMessage: 'ebirr',
+      timestamp: 6000,
+      date: '',
+      syncStatus: 'sent',
+      retryCount: 0,
+      source: 'sms',
+    },
+    {
+      id: '12',
+      senderAddress: 'MPESA',
+      bank: 'M-Pesa',
+      type: 'sent',
+      category: 'transfer',
+      amount: 400,
+      currency: 'ETB',
+      counterparty: 'Abenezer Hailu Chaka',
+      reference: 'ULI83GY8SE',
+      balance: 100.82,
+      rawMessage: 'mpesa',
+      timestamp: 7000,
+      date: '',
+      syncStatus: 'sent',
+      retryCount: 0,
+      source: 'sms',
+    },
+  ]);
+
+  assert.equal(stats.latestCbeBirrBalance, 12.06);
+  assert.equal(stats.latestEbirrBalance, 15.94);
+  assert.equal(stats.latestMpesaBalance, 100.82);
+});
+
+test('extractRecentArrayFromPayload merges wallets[] returned alongside cbe[] and telebirr[] by wallets.js', () => {
+  const recent = extractRecentArrayFromPayload({
+    status: 'OK',
+    cbe: [{ ref_no: 'FT26331V9Y3K', tx_type: 'Received', amount: '500.00', status: 'Unused' }],
+    telebirr: [{ ref_no: 'DKS1S3RDZF', tx_type: 'Received', amount: '200.00', status: 'Used' }],
+    wallets: [
+      { bank: 'CBEBirr', wallet: 'cbebirr', ref_no: 'DLI21ZD3IES', tx_type: 'Transferred', amount: '5.00', status: 'Sent_Locked' },
+      { bank: 'eBirr', wallet: 'ebirr', provider: 'KAAFI', ref_no: '802979534561', tx_type: 'Transferred', amount: '5.00', status: 'Sent_Locked' },
+      { bank: 'M-Pesa', wallet: 'mpesa', ref_no: 'ULI83GY8SE', tx_type: 'Transferred', amount: '400.00', status: 'Payout_Verified' },
+    ],
+  });
+  assert.equal(recent.length, 5);
+  assert.equal(recent[2].bank, 'CBE Birr');
+  assert.equal(recent[2].ref, 'DLI21ZD3IES');
+  assert.equal(recent[3].bank, 'eBirr');
+  assert.equal(recent[4].bank, 'M-Pesa');
+  assert.equal(recent[4].usage, 'Payout_Verified');
+});
+
+test('resolveAiApiEndpoint resolves relative web routes and custom APK proxy backend URLs cleanly', () => {
+  assert.deepEqual(resolveAiApiEndpoint('/api/ai/chat', ''), { url: '/api/ai/chat' });
+  assert.deepEqual(resolveAiApiEndpoint('/api/ai/status', 'https://verifiy-server.app.aletcloud.com/webhook/sms'), {
+    url: 'https://verifiy-server.app.aletcloud.com/api/ai/status',
+  });
+  assert.deepEqual(resolveAiApiEndpoint('/api/ai/parse-sms', 'https://ais-pre-demo.run.app/'), {
+    url: 'https://ais-pre-demo.run.app/api/ai/parse-sms',
+  });
+});
+
+
+
 

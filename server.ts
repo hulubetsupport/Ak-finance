@@ -160,10 +160,16 @@ function buildOfficialReceiptUrl(
       note: 'Bunna Bank online receipt link.',
     };
   }
+  if (b.includes('ebirr')) {
+    return {
+      receiptUrl: existingUrl && existingUrl.startsWith('http') ? existingUrl : null,
+      note: 'eBirr digital receipt link is included directly in each eBirr SMS (receipt.ebirr.com).',
+    };
+  }
   if (b.includes('m-pesa') || b.includes('mpesa')) {
     return {
-      receiptUrl: `https://m-pesabusiness.safaricom.et/api/receipt/getReceipt?trxNo=${encodeURIComponent(ref.toUpperCase())}`,
-      note: 'M-Pesa Ethiopia receipt endpoint (Ethiopian network only).',
+      receiptUrl: `https://m-pesabusiness.safaricom.et/receipt/${encodeURIComponent(ref.toUpperCase())}`,
+      note: 'M-Pesa Ethiopia receipt page (Ethiopian network only).',
       geoBlocked: true,
     };
   }
@@ -176,6 +182,30 @@ function buildOfficialReceiptUrl(
 async function startServer() {
   const app = express();
   app.use(express.json({ limit: '2mb' }));
+
+  // Allow packaged Capacitor Android/iOS origins (https://localhost, capacitor://localhost)
+  // to call the server-side /api/ai/* proxy without exposing any API keys on the device.
+  app.use('/api/ai', (req, res, next) => {
+    const origin = String(req.headers.origin || '');
+    const isAllowedOrigin =
+      origin === 'https://localhost' ||
+      origin === 'http://localhost' ||
+      origin === 'capacitor://localhost' ||
+      /^https:\/\/[a-z0-9-]+\.run\.app$/i.test(origin) ||
+      (process.env.APP_URL && origin === process.env.APP_URL.replace(/\/+$/, ''));
+
+    if (origin && isAllowedOrigin) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
 
   // AI Health & Configuration Status (never exposes secret key)
   app.get('/api/ai/status', (_req, res) => {

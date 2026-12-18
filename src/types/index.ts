@@ -209,6 +209,7 @@ export interface AppSettings {
   aiEnabled?: boolean;
   aiAutoParseUnknown?: boolean;
   aiModel?: AiModelId;
+  aiProxyUrl?: string;
 }
 
 export interface SyncLogEntry {

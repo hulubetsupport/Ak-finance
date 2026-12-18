@@ -47,6 +47,8 @@ export const DEFAULT_SENDER_BANK_MAP: Record<string, string> = {
   'SINQEE': 'Siinqee Bank',
   'SIINQEEBANK': 'Siinqee Bank',
   'EBIRR': 'eBirr',
+  'EBIRR-KAAFI': 'eBirr',
+  'EBIRR-COOPAY': 'eBirr',
   'ZAMZAM': 'ZamZam Bank',
   'ZAMZAMBANK': 'ZamZam Bank',
   'BUNNA': 'Bunna Bank',
@@ -157,9 +159,21 @@ export function buildOfficialReceiptUrl(
     return `https://online.bunnabanksc.com/receipt/#/${encodeURIComponent(ref)}`;
   }
   if (b.includes('m-pesa') || b.includes('mpesa')) {
-    return `https://m-pesabusiness.safaricom.et/api/receipt/getReceipt?trxNo=${encodeURIComponent(ref.toUpperCase())}`;
+    return `https://m-pesabusiness.safaricom.et/receipt/${encodeURIComponent(ref.toUpperCase())}`;
   }
   return undefined;
+}
+
+/**
+ * Strip trailing Safaricom M-Pesa promotional footers and feedback links so promo keywords
+ * (e.g. "በ M-PESA የ 5 ብር እለታዊ 100 ሜ.ባ የኢንተርኔት ጥቅል...") never hijack category or amount.
+ */
+function stripPromoAndFeedbackText(msg: string): string {
+  return (msg || '')
+    .replace(/በ\s*M-PESA\s*የ[\s\S]*?(?:ሜ\.?\s*ባ|ኢንተርኔት|ጥቅል)[\s\S]*$/i, '')
+    .replace(/የ\s*M-PESA\s*የሂሳብ\s*ቁጥርዎን\s*ከፋይዳ[\s\S]*$/i, '')
+    .replace(/for\s+feedback\s*:[\s\S]*$/i, '')
+    .trim();
 }
 
 // -------------------------------------------------------------
@@ -494,36 +508,37 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
 
   if (!reference) {
     const genRefMatch =
-      cleanMsg.match(/(?:የግብይት\s*ቁጥርዎ?|የሂሳብ\s*እንቅስቃሴ\s*ቁጥርዎ?|transaction\s*(?:number|id|no\.?|ref)|txn\s*(?:id|no\.?)|receipt\s*(?:number|no\.?)|trx\s*no\.?)\s*(?:is|ነው|ነዉ)?\s*[:#]?\s*([A-Za-z0-9-]{6,20})/i) ||
-      cleanMsg.match(/\bRef(?:\s*No\.?)?\s*[:#]\s*([A-Za-z0-9-]{6,24})/i);
+      cleanMsg.match(/(?:የግብይት\s*ቁጥርዎ?|የሂሳብ\s*እንቅስቃሴ\s*ቁጥርዎ?|የገንዘብ\s*ዝውውር\s*መለያ\s*ቁጥር|(?:በ)?ደረሰኝ\s*ቁጥር|transaction\s*(?:number|id|no\.?|ref)|txn\s*(?:id|no\.?)|receipt\s*(?:number|no\.?)|trx\s*no\.?)\s*(?:is|ነው|ነዉ)?\s*[:#]?\s*([A-Za-z0-9-]{6,24})/i) ||
+      cleanMsg.match(/\b(?:Ref(?:\s*No\.?)?|Id)\s*[:#]\s*([A-Za-z0-9-]{6,24})/i);
     if (genRefMatch && genRefMatch[1]) {
       reference = genRefMatch[1].trim();
     }
   }
 
-  // 2. CATEGORY DETECTION
+  // 2. CATEGORY DETECTION (using promo-stripped text so Safaricom footer ads don't override P2P transfers)
+  const coreMsg = stripPromoAndFeedbackText(cleanMsg);
   let category: PaymentCategory = 'other';
 
   const isCompletedAtmWithdrawal =
-    /(?:request\s*to\s*withdraw|withdrawn|cash\s*withdrawal|using\s+.*\batm\b)/i.test(cleanMsg) &&
-    (/(?:successfully\s*completed|transaction\s*number|receipt\/|service\s*fee|balance)/i.test(cleanMsg) || /\batm\b/i.test(cleanMsg));
+    /(?:request\s*to\s*withdraw|withdrawn|cash\s*withdrawal|using\s+.*\batm\b)/i.test(coreMsg) &&
+    (/(?:successfully\s*completed|transaction\s*number|receipt\/|service\s*fee|balance)/i.test(coreMsg) || /\batm\b/i.test(coreMsg));
 
-  const isAirtime = /አየር\s*ሰዓት|የአየር\s*ሰዓት|airtime|recharge|top\s*up/i.test(cleanMsg);
-  const isData = /ኢንተርኔት|ዳታ|ጥቅል|package|bundle|internet/i.test(cleanMsg);
-  const isBill = /\bbill\b|electric|water\s*bill|utility|መብራት|ውሃ/i.test(cleanMsg);
-  const isPayment = /ከፍለዋል|\bpaid\b|\bmerchant\b|ለነጋዴ/i.test(cleanMsg);
+  const isAirtime = /አየር\s*ሰዓት|የአየር\s*ሰዓት|airtime|recharge|top\s*up/i.test(coreMsg);
+  const isData = /ኢንተርኔት|ዳታ|ጥቅል|package|bundle|internet/i.test(coreMsg);
+  const isBill = /\bbill\b|electric|water\s*bill|utility|መብራት|ውሃ/i.test(coreMsg);
+  const isPayment = /ከፍለዋል|\bpaid\b|\bmerchant\b|ለነጋዴ/i.test(coreMsg);
   const isAlertMsg =
     !isCompletedAtmWithdrawal &&
-    (/logged\s*in|login|log\s*in|\botp\b|one\s*time\s*password|verification\s*code|security\s*alert|password\s*(?:changed|reset)|daily\s*limit|limit\s*has\s*been|statement\s*request|session\s*expired|announcement|fraud\s*alert|alert\s*:|notice\s*:/i.test(cleanMsg) ||
-      /የይለፍ\s*ቃል|ማረጋገጫ\s*ኮድ|ማስጠንቀቂያ|የደህንነት|የመግቢያ/i.test(cleanMsg));
+    (/logged\s*in|login|log\s*in|\botp\b|one\s*time\s*password|verification\s*code|security\s*alert|password\s*(?:changed|reset)|daily\s*limit|limit\s*has\s*been|statement\s*request|session\s*expired|announcement|fraud\s*alert|alert\s*:|notice\s*:/i.test(coreMsg) ||
+      /የይለፍ\s*ቃል|ማረጋገጫ\s*ኮድ|ማስጠንቀቂያ|የደህንነት|የመግቢያ/i.test(coreMsg));
 
   const isCbeAtmCard =
     bank === 'CBE' &&
-    /debited\s*with/i.test(cleanMsg) &&
-    /including\s*service\s*charge/i.test(cleanMsg) &&
+    /debited\s*with/i.test(coreMsg) &&
+    /including\s*service\s*charge/i.test(coreMsg) &&
     !v2Code &&
     !ftNumber &&
-    !/to\s*account/i.test(cleanMsg);
+    !/to\s*account/i.test(coreMsg);
 
   if (isCompletedAtmWithdrawal || isCbeAtmCard) {
     category = 'atm-card';
@@ -550,8 +565,9 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
   let amount = 0;
 
   const actionAmountMatch =
-    cleanMsg.match(/(?:received|transferred|debited\s*with|credited\s*with|debit\s*transaction\s*of|credit\s*transaction\s*of|deposited|withdrawn|withdraw|paid|sent)\s*(?:of|with|amount\s*of)?\s*(?:ETB|Birr|ብር)?\s*[-+]?\s*([0-9,]+(?:\.[0-9]+)?\.?)/i) ||
-    cleanMsg.match(/(?:received|transferred|debited|credited|deposited|withdrawn|withdraw|paid)\s*ETB\s*[-+]?\s*([0-9,]+(?:\.[0-9]+)?\.?)/i);
+    coreMsg.match(/(?:received|transferred|debited\s*with|credited\s*with|debit\s*transaction\s*of|credit\s*transaction\s*of|deposited|withdrawn|withdraw|paid|sent)\s*(?:of|with|amount\s*of)?\s*(?:ETB|Birr|Br\.?|ብር)?\s*[-+]?\s*([0-9,]+(?:\.[0-9]+)?\.?)/i) ||
+    coreMsg.match(/(?:received|transferred|debited|credited|deposited|withdrawn|withdraw|paid)\s*ETB\s*[-+]?\s*([0-9,]+(?:\.[0-9]+)?\.?)/i) ||
+    coreMsg.match(/(?:ETB|Birr|Br\.?)\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:received|transferred|credited|debited|sent|paid)/i);
 
   if (actionAmountMatch && actionAmountMatch[1]) {
     const rawNumStr = actionAmountMatch[1].replace(/,/g, '').replace(/\.+$/, '');
@@ -561,12 +577,12 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
     }
   }
 
-  // Telebirr Amharic Amount Regexes
+  // Telebirr / CBE Birr / M-Pesa Amharic Amount Regexes
   if (amount === 0) {
     const telebirrAmountMatch =
-      cleanMsg.match(/([0-9,]+(?:\.[0-9]+)?)\s*ብር\s*(?:በ\s*\d|\s*ተቀብለዋል|ከፍለዋል|ልከዋል|አስተላልፈዋል|ገዝተዋል|አውጥተዋል)/) ||
-      cleanMsg.match(/(?:የ\s*)?([0-9,]+(?:\.[0-9]+)?)\s*ብር\s*(?:የአየር|አየር|ጥቅል|ኢንተርኔት|ዳታ)/) ||
-      cleanMsg.match(/(?:ለመግዛት\s*)?([0-9,]+(?:\.[0-9]+)?)\s*ብር\s*(?:ከፍለዋል|ተቀብለዋል|ልከዋል)/);
+      coreMsg.match(/([0-9,]+(?:\.[0-9]+)?)\s*(?:ብር|Br\.?|ETB|Birr)\s*(?:በ\s*\d|ለ(?=\S|\s)|ተቀብለዋል|ከፍለዋል|ልከዋል|አስተላልፈዋል|ገዝተዋል|አውጥተዋል)/) ||
+      coreMsg.match(/(?:የ\s*)?([0-9,]+(?:\.[0-9]+)?)\s*(?:ብር|Br\.?)\s*(?:የአየር|አየር|ጥቅል|ኢንተርኔት|ዳታ)/) ||
+      coreMsg.match(/(?:ለመግዛት\s*)?([0-9,]+(?:\.[0-9]+)?)\s*(?:ብር|Br\.?)\s*(?:ከፍለዋል|ተቀብለዋል|ልከዋል)/);
 
     if (telebirrAmountMatch && telebirrAmountMatch[1]) {
       const rawNumStr = telebirrAmountMatch[1].replace(/,/g, '').replace(/\.+$/, '');
@@ -577,14 +593,14 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
     }
   }
 
-  // Fallback general ETB/Birr/ብር match (strip balance/fee clauses first so we don't grab balance!)
+  // Fallback general ETB/Birr/Br./ብር match (strip balance/fee clauses first so we don't grab balance!)
   if (amount === 0) {
-    const scrubbedForMainAmt = cleanMsg
-      .replace(/(?:current|available|your)\s*(?:account\s*)?balance[^.;\n]*/gi, '')
-      .replace(/(?:service\s*fee|service\s*charge|vat)[^.;\n]*/gi, '');
+    const scrubbedForMainAmt = coreMsg
+      .replace(/(?:current|available|your(?:\s+new)?)\s*(?:(?:account|a\/c)\s*)?balance[^.;\n]*/gi, '')
+      .replace(/(?:service\s*fee|service\s*charge|charges?|vat|የአገልግሎት\s*ክፍያ)[^.;\n]*/gi, '');
     const generalMatch =
-      scrubbedForMainAmt.match(/(?:ETB|Birr|ብር)\s*([0-9,]+(?:\.[0-9]+)?)/i) ||
-      scrubbedForMainAmt.match(/([0-9,]+(?:\.[0-9]+)?)\s*(?:ETB|Birr|ብር)/i);
+      scrubbedForMainAmt.match(/(?:ETB|Birr|Br\.?|ብር)\s*([0-9,]+(?:\.[0-9]+)?)/i) ||
+      scrubbedForMainAmt.match(/([0-9,]+(?:\.[0-9]+)?)\s*(?:ETB|Birr|Br\.?|ብር)/i);
 
     if (generalMatch && generalMatch[1]) {
       const rawNumStr = generalMatch[1].replace(/,/g, '').replace(/\.+$/, '');
@@ -606,9 +622,9 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
 
   // 3b. EXTRACT SERVICE FEE
   let fee: number | undefined = undefined;
-  const feeMatch = cleanMsg.match(
-    /(?:service\s*fee(?:\s*\([^)]*\))?|service\s*charge(?:\s*of)?|charge\s*of|fee\s*is)\s*(?:is|of)?\s*(?:ETB|Birr|ብር)\s*([0-9,]+(?:\.[0-9]+)?)/i
-  );
+  const feeMatch =
+    coreMsg.match(/(?:service\s*fee(?:\s*\([^)]*\))?|service\s*charge(?:\s*of)?|charges?(?:\s*of)?|charge\s*of|fee\s*is)\s*(?:is|of|:)?\s*(?:ETB|Birr|Br\.?|ብር)\s*([0-9,]+(?:\.[0-9]+)?)/i) ||
+    coreMsg.match(/የአገልግሎት\s*ክፍያ\s*(?:[:፡]\s*)?([0-9,]+(?:\.[0-9]+)?)\s*(?:ብር|ETB|Birr|Br\.?)/i);
   if (feeMatch && feeMatch[1]) {
     const f = parseFloat(feeMatch[1].replace(/,/g, '').replace(/\.+$/, ''));
     if (!isNaN(f) && f > 0) {
@@ -617,11 +633,11 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
   }
   const feeCents = fee !== undefined ? Math.round(fee * 100) : undefined;
 
-  // 4. EXTRACT BALANCE AFTER ("current balance" / "balance now is" / "Available balance" / "ቀሪ ሂሳብ")
+  // 4. EXTRACT BALANCE AFTER ("current balance" / "new A/C balance" / "Available balance" / "ቀሪ ሂሳብ" / "ቀሪ ሒሳብ")
   let balance: number | undefined = undefined;
   const balanceMatch =
-    cleanMsg.match(/(?:current\s*(?:account\s*)?balance\s*(?:is)?|your\s*(?:current\s*)?(?:account\s*)?balance\s*(?:now\s*is|is)?|balance\s+now\s+is|available\s*balance\s*(?:is)?|balance\s*is|ቀሪ\s*ሂሳብ\s*(?:ነው|ዎ|ነዉ)?|አሁን\s*ያለዎት\s*ቀሪ\s*ሂሳብ|ያለዎት\s*ቀሪ\s*ሂሳብ)\s*(?:is|:|ነው|ነዉ)?\s*(?:ETB|Birr|ብር)?\s*([0-9,]+(?:\.[0-9]+)?)/i) ||
-    cleanMsg.match(/([0-9,]+(?:\.[0-9]+)?)\s*(?:ETB|Birr|ብር)\s*(?:ቀሪ\s*ሂሳብ|ቀሪ)/i);
+    coreMsg.match(/(?:current\s*(?:(?:account|a\/c)\s*)?balance\s*(?:is)?|your\s*(?:current\s*|new\s*)?(?:(?:account|a\/c)\s*)?balance\s*(?:now\s*is|is)?|balance\s+now\s+is|available\s*balance\s*(?:is)?|balance\s*is|(?:አሁን\s*)?(?:ያለዎት|ያልዎት|ያሎት)?\s*(?:የ[A-Za-z0-9-]{2,15}\s+)?ቀሪ\s*[ሂሒ]ሳብ(?:\s*(?:ነው|ዎ|ነዉ))?)\s*(?:is|:|ነው|ነዉ)?\s*(?:ETB|Birr|Br\.?|ብር)?\s*([0-9,]+(?:\.[0-9]+)?)/i) ||
+    coreMsg.match(/([0-9,]+(?:\.[0-9]+)?)\s*(?:ETB|Birr|Br\.?|ብር)\s*(?:ቀሪ\s*[ሂሒ]ሳብ|ቀሪ)/i);
 
   if (balanceMatch && balanceMatch[1]) {
     const rawBalStr = balanceMatch[1].replace(/,/g, '').replace(/\.+$/, '');
@@ -763,9 +779,9 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
     }
   }
 
-  // General fallback for all other Ethiopian banks (Awash, BOA, Dashen, Zemen, Siinqee, Wegagen, M-Pesa, etc.)
+  // General fallback for all other Ethiopian banks & wallets (Awash, BOA, Dashen, Zemen, Siinqee, Wegagen, eBirr, CBE Birr, M-Pesa)
   if (!counterparty && category !== 'alert') {
-    const byMatch = cleanMsg.match(/\b(?:by|በ)\s+([A-Za-z\u1200-\u137F\s.&'-]{2,40}?)(?:\s+(?:with\s+)?(?:txn|tx|ref|id|ft)|\s+on\s+\d|\.|$|,)/i);
+    const byMatch = coreMsg.match(/\b(?:by|በ)\s+([A-Za-z\u1200-\u137F\s.&'-]{2,40}?)(?:\s+(?:with\s+)?(?:txn|tx|ref|id|ft)|\s+on\s+\d|\.|$|,)/i);
     if (byMatch && byMatch[1]) {
       const candidate = byMatch[1].trim();
       if (!candidate.includes('%') && !/^(?:account|service|vat|bank|customer|secret\s*code|ref\b)/i.test(candidate) && !/^[0-9+*#\s-]+$/.test(candidate)) {
@@ -776,7 +792,7 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
 
   if (!counterparty && category !== 'alert') {
     if (type === 'received') {
-      const fromMatch = cleanMsg.match(/(?:from|ከ)\s+(?:account\s+[0-9*]+\s+)?([A-Za-z\u1200-\u137F\s.&'-]{2,45}?)(?:\s*\(|\s+(?:an\s+)?amount\b|\s+to\s+|\s+with\s+ref|\s+on\s+\d|\s+for\b|\.|$)/i);
+      const fromMatch = coreMsg.match(/(?:received\s+from|from|ከ)\s*(?:account\s+[0-9*]+\s+)?([A-Za-z\u1200-\u137F\s.&'-]{2,45}?)(?:\s*\(|\s+(?:an\s+)?amount\b|\s+to\s+|\s+with\s+ref|\s+on\s+\d|\s+at\s+\d|\s+for\b|\s*,|\s+Date:|\s+በቀን|\s+በ\s*\d|\.|$)/i);
       if (fromMatch && fromMatch[1]?.trim()) {
         const candidate = fromMatch[1].trim();
         if (!candidate.includes('%') && !/^(?:your|account|bank|x+)/i.test(candidate) && !/^[0-9+*#\s-]+$/.test(candidate)) {
@@ -784,15 +800,15 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
         }
       }
     } else if (type === 'sent') {
-      const toMatch = cleanMsg.match(/(?:transferred\s+to|sent\s+to|paid\s+to|for\s+transfer\s+to|\bto|ለ)\s+(?:account\s+[0-9*]+\s+)?([A-Za-z0-9\u1200-\u137F\s.&'-]{2,45}?)(?:\s*\(|\s+with\s+ref|\s+on\s+\d|\s+for\b|\.|$)/i);
+      const toMatch = coreMsg.match(/(?:transferred\s+to|sent\s+to|paid\s+to|for\s+transfer\s+to|\bto|(?:^|\s)ለ)\s*(?:account\s+[0-9*]+\s+)?([A-Za-z0-9\u1200-\u137F\s.&'-]{2,45}?)(?:\s*\(|\s+(?:251\d|\+?251|09\d|07\d)[0-9*]+|\s+with\s+ref|\s+on\s+\d|\s+at\s+\d|\s+በቀን(?=\s|$)|\s+በ\s*\d|\s+for(?=\s|$)|\.|$)/i);
       if (toMatch && toMatch[1]?.trim()) {
         const candidate = toMatch[1].trim();
-        if (!candidate.includes('%') && !/^(?:withdraw|your|account|bank|fayda)/i.test(candidate)) {
+        if (!candidate.includes('%') && !/^(?:withdraw|your|account|bank|fayda)/i.test(candidate) && !/^(?:[0-9]+\s*(?:ብር|Br)|ድርጅት)/i.test(candidate)) {
           counterparty = candidate;
         }
       }
       if (!counterparty) {
-        const forFeeMatch = cleanMsg.match(/\bfor\s+the\s+([A-Za-z0-9\s.&'-]{3,50}?)(?:,\s*including|\s+including|\.|$)/i);
+        const forFeeMatch = coreMsg.match(/\bfor\s+the\s+([A-Za-z0-9\s.&'-]{3,50}?)(?:,\s*including|\s+including|\.|$)/i);
         if (forFeeMatch && forFeeMatch[1]?.trim()) {
           counterparty = forFeeMatch[1].trim();
         }
@@ -825,11 +841,13 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
     if (accMatch?.[1]) accountNumber = accMatch[1];
   }
 
-  // 7. EXTRACT DATE / TIME (supports dd/mm/yyyy, dd-mm-yyyy, yyyy-mm-dd)
+  // 7. EXTRACT DATE / TIME (supports dd/mm/yyyy, dd/mm/yy, dd-mm-yyyy, yyyy-mm-dd, with optional በ and AM/PM)
   let dateStr = new Date().toISOString();
   let timestamp = Date.now();
   const isoMatch = cleanMsg.match(/(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?)/);
-  const slashOrDashMatch = cleanMsg.match(/(\d{2})[\/-](\d{2})[\/-](\d{4})\s+(\d{2}:\d{2}(?::\d{2})?)/);
+  const slashOrDashMatch = cleanMsg.match(
+    /(\d{2})[\/-](\d{2})[\/-](\d{2,4})\s+(?:በ\s*)?(\d{1,2}:\d{2}(?::\d{2})?)(?:\s*(AM|PM))?/i
+  );
 
   if (isoMatch?.[1]) {
     const parsedTs = Date.parse(isoMatch[1].replace(' ', 'T'));
@@ -838,8 +856,19 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
       dateStr = new Date(parsedTs).toISOString();
     }
   } else if (slashOrDashMatch) {
-    const [, dd, mm, yyyy, time] = slashOrDashMatch;
-    const parsedTs = Date.parse(`${yyyy}-${mm}-${dd}T${time}`);
+    const [, dd, mm, rawYear, rawTime, ampm] = slashOrDashMatch;
+    const yyyy = rawYear.length === 2 ? `20${rawYear}` : rawYear;
+    const timeParts = rawTime.split(':');
+    let hour = parseInt(timeParts[0], 10);
+    const min = timeParts[1] || '00';
+    const sec = timeParts[2] || '00';
+    if (ampm) {
+      const upperAp = ampm.toUpperCase();
+      if (upperAp === 'PM' && hour < 12) hour += 12;
+      else if (upperAp === 'AM' && hour === 12) hour = 0;
+    }
+    const hh = String(hour).padStart(2, '0');
+    const parsedTs = Date.parse(`${yyyy}-${mm}-${dd}T${hh}:${min}:${sec}`);
     if (!isNaN(parsedTs)) {
       timestamp = parsedTs;
       dateStr = new Date(parsedTs).toISOString();

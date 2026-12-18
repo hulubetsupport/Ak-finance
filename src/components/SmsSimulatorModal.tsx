@@ -61,7 +61,31 @@ const SMS_TEMPLATES = [
       'Dear Customer, a new login to your Abyssinia Mobile Banking was detected on 24/11/2026. If not you, call 8397 immediately.',
   },
   {
-    name: 'Zemen / Siinqee / M-Pesa Sample',
+    name: 'eBirr · KAAFI Sent (5 ETB)',
+    sender: 'EBIRR-KAAFI',
+    message:
+      'Id: 802979534561, You sent ETB5, Charges:ETB0.05 with VAT:ETB0.01 to BILAL SEID ABDU(931310700) at 18/12/26 13:32:59, Your Balance is ETB15.94.\nhttps://receipt.ebirr.com/kaafimf/OibqKZU6Yd3NvAn+gEpM0A==',
+  },
+  {
+    name: 'eBirr · COOPay Received (2 ETB)',
+    sender: 'EBIRR-COOPay',
+    message:
+      '[-EBIRR-COOPay-] \n Ref:3033647937 Confirmed. ETB2 Received from BILAL seid abdu (931310700),Date: 18/12/26 11:19:04, your new A/C balance is ETB2\nhttps://receipt.ebirr.com/coopay/RkJl9h47zIzy5zZUtqSbIg',
+  },
+  {
+    name: 'M-Pesa · Safaricom Sent (400 ETB)',
+    sender: 'MPESA',
+    message:
+      'ውድ ድርጅት፣ 400.00 ብር ለAbenezer Hailu Chaka 251707***589 በ 18/12/26 በ1:27 PM ላይ ልከዋል። የገንዘብ ዝውውር መለያ ቁጥር ULI83GY8SE ነው። የአገልግሎት ክፍያ 0.00 ብር ነው። አሁን ያልዎት የM-PESA ቀሪ ሒሳብ 100.82 ብር ነው። ደረሰኝዎን በዚህ ያግኙ፡ https://m-pesabusiness.safaricom.et/receipt/ULI83GY8SE በ M-PESA የ 5 ብር እለታዊ 100 ሜ.ባ የኢንተርኔት ጥቅል ሲገዙ ተጨማሪ 20 ሜ.ባ ያግኙ:: ለመግዛት ማስፈንጠሪያውን ይጫኑ https://bit.ly/M-PESA-SAFARICOM-ETHIOPIA.',
+  },
+  {
+    name: 'CBE Birr · Sent (5 ETB)',
+    sender: 'CBEBirr',
+    message:
+      'ዉድ ደንበኛ  5.00Br. ለ BILAL SEID በቀን 18/12/26 11:14 በደረሰኝ ቁጥር DLI21ZD3IES ልከዋል። አሁን ያሎት ቀሪ ሂሳብ 12.06Br. ነዉ፡፡እናመሰግናለን!',
+  },
+  {
+    name: 'Zemen / Siinqee Sample',
     sender: 'Zemen',
     message:
       'Zemen Bank: Your account 1034****12 has been credited with ETB 6,250.00 from Abebe Bikila. Ref: ZMN772190. Balance is ETB 42,100.00.',
@@ -171,7 +195,7 @@ export const SmsSimulatorModal: React.FC<SmsSimulatorModalProps> = ({
             value={sender}
             onChange={e => setSender(e.target.value)}
             className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:border-[#0F4C3A]"
-            placeholder="127, CBE, AwashBank, Dashen, BOA, Zemen, Siinqee..."
+            placeholder="127, CBE, CBEBirr, EBIRR-KAAFI, EBIRR-COOPay, MPESA, AwashBank..."
           />
         </div>
 
@@ -306,7 +330,7 @@ export const SmsSimulatorModal: React.FC<SmsSimulatorModalProps> = ({
         {settings.mode === 'server' && settings.serverUrl?.trim() && (
           <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
             <span className="font-semibold">HuluBet Server Sync active ({settings.deviceLabel || 'Owner'}):</span>{' '}
-            Telebirr (127) and CBE SMS will forward automatically to <span className="font-mono">/webhook/sms</span> with offline retry protection.
+            Telebirr, CBE, CBE Birr, eBirr &amp; M-Pesa SMS forward automatically to <span className="font-mono">/webhook/sms</span> with offline retry protection.
           </div>
         )}
 

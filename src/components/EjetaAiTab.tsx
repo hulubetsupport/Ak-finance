@@ -6,6 +6,7 @@ import {
   PAID_GEMINI_MODEL_IDS,
   resolveAllowedAiModel,
 } from '../constants/aiModels.ts';
+import { resolveAiApiEndpoint } from '../utils/hulubetSync.ts';
 import {
   Sparkles,
   Send,
@@ -57,10 +58,12 @@ export const EjetaAiTab: React.FC<EjetaAiTabProps> = ({
   const [aiStatus, setAiStatus] = useState<{
     checked: boolean;
     configured: boolean;
+    missingApkBackend?: boolean;
     availableModels: AiModelOption[];
   }>({
     checked: false,
     configured: false,
+    missingApkBackend: false,
     availableModels: [...AI_CHAT_AND_PARSER_MODELS],
   });
   const [selectedModel, setSelectedModel] = useState<AiModelId>(resolveAllowedAiModel(settings.aiModel));
@@ -79,7 +82,20 @@ export const EjetaAiTab: React.FC<EjetaAiTabProps> = ({
 
   useEffect(() => {
     let active = true;
-    fetch('/api/ai/status')
+    const statusTarget = resolveAiApiEndpoint('/api/ai/status', settings.aiProxyUrl);
+    if (!statusTarget.url) {
+      setAiStatus(prev => ({
+        ...prev,
+        checked: true,
+        configured: false,
+        missingApkBackend: statusTarget.reason === 'missing_apk_backend',
+      }));
+      return () => {
+        active = false;
+      };
+    }
+
+    fetch(statusTarget.url)
       .then(r => r.json())
       .then(data => {
         if (!active) return;
@@ -96,16 +112,17 @@ export const EjetaAiTab: React.FC<EjetaAiTabProps> = ({
         setAiStatus({
           checked: true,
           configured: Boolean(data?.configured),
+          missingApkBackend: false,
           availableModels: normalizedModels.length > 0 ? normalizedModels : [...AI_CHAT_AND_PARSER_MODELS],
         });
       })
       .catch(() => {
-        if (active) setAiStatus(prev => ({ ...prev, checked: true, configured: false }));
+        if (active) setAiStatus(prev => ({ ...prev, checked: true, configured: false, missingApkBackend: false }));
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [settings.aiProxyUrl]);
 
   const SHORTCUT_CHIPS = [
     { id: 'cbe-month', label: 'CBE Monthly Inflow' },
@@ -441,7 +458,16 @@ export const EjetaAiTab: React.FC<EjetaAiTabProps> = ({
     setAiLoading(true);
 
     try {
-      const resp = await fetch('/api/ai/chat', {
+      const chatTarget = resolveAiApiEndpoint('/api/ai/chat', settings.aiProxyUrl);
+      if (!chatTarget.url) {
+        setAiError(
+          chatTarget.reason === 'missing_apk_backend'
+            ? 'Android APK standalone mode: set an AI Backend URL in Settings (your Verify Server or deployed web URL) to reach /api/ai/chat.'
+            : 'Invalid AI Backend URL in Settings.'
+        );
+        return;
+      }
+      const resp = await fetch(chatTarget.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -592,6 +618,11 @@ export const EjetaAiTab: React.FC<EjetaAiTabProps> = ({
               ) : aiStatus.configured ? (
                 <span className="text-emerald-800 font-medium">
                   Gemini AI ready · Server-authenticated over /api/ai
+                </span>
+              ) : aiStatus.missingApkBackend ? (
+                <span className="text-amber-800 font-medium flex items-center gap-1.5">
+                  <AlertCircle size={14} className="shrink-0" />
+                  <span>Android APK has no local backend — set your AI Backend URL in Settings or use Offline SQLite Queries below.</span>
                 </span>
               ) : (
                 <span className="text-amber-800 font-medium flex items-center gap-1.5">

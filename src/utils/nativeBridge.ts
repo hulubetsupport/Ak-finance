@@ -82,7 +82,7 @@ const WEB_STORAGE_KEYS = {
 };
 
 const DEFAULT_SENDERS_CSV =
-  'CBE,127,Telebirr,AwashBank,Awash,Dashen,DashenBank,BOA,Abyssinia,Zemen,Siinqee,eBirr,ZamZam,Bunna,Wegagen,CBEBirr,M-PESA,AbayBank,NibBank,Hibret,CoopBank,Tsedey';
+  'CBE,127,Telebirr,CBEBirr,eBirr,EBIRR-KAAFI,EBIRR-COOPay,M-PESA,MPESA,AwashBank,Awash,Dashen,DashenBank,BOA,Abyssinia,Zemen,Siinqee,ZamZam,Bunna,Wegagen,AbayBank,NibBank,Hibret,CoopBank,Tsedey';
 
 const DEFAULT_SETTINGS: NativeSettings = {
   url: DEFAULT_HULUBET_SERVER_URL,
@@ -801,10 +801,13 @@ export const getNativeSenderBankMap = async (): Promise<SenderBankMap> => {
     'Zemen': 'Zemen Bank',
     'Siinqee': 'Siinqee Bank',
     'eBirr': 'eBirr',
+    'EBIRR-KAAFI': 'eBirr',
+    'EBIRR-COOPay': 'eBirr',
     'ZamZam': 'ZamZam Bank',
     'Bunna': 'Bunna Bank',
     'Wegagen': 'Wegagen Bank',
     'M-PESA': 'M-Pesa',
+    'MPESA': 'M-Pesa',
     'AbayBank': 'Abay Bank',
     'NibBank': 'Nib Bank',
     'Hibret': 'Hibret Bank',

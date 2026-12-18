@@ -38,6 +38,7 @@ import {
   normalizeRefKey,
   isInvalidHealthcheckSyncResult,
   normalizeManualFtInput,
+  resolveAiApiEndpoint,
   HuluBetNormalizedRecord,
   HuluBetEndpointPath,
 } from '../utils/hulubetSync.ts';
@@ -118,6 +119,48 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
     orderIndex: 1,
   },
   {
+    id: 'acc-cbebirr',
+    name: 'CBE Birr',
+    bank: 'CBE Birr',
+    shortCode: 'CBR',
+    senderIds: ['CBEBirr', 'CBE_Birr', 'CBE Birr'],
+    type: 'mobile',
+    accountNumber: 'CBEBirr',
+    maskedNumber: 'CBE Birr · Wallet',
+    accent: 'purple',
+    brandColor: '#7E22CE',
+    logoUrl: '/assets/aistudio/unnamed_7fff1002.png',
+    orderIndex: 2,
+  },
+  {
+    id: 'acc-ebirr',
+    name: 'eBirr Mobile Money',
+    bank: 'eBirr',
+    shortCode: 'EBR',
+    senderIds: ['eBirr', 'EBIRR', 'EBIRR-KAAFI', 'EBIRR-COOPay'],
+    type: 'mobile',
+    accountNumber: 'eBirr',
+    maskedNumber: 'eBirr · KAAFI / COOPay',
+    accent: 'emerald',
+    brandColor: '#169641',
+    logoUrl: '/assets/aistudio/images__4__b528dec8.png',
+    orderIndex: 3,
+  },
+  {
+    id: 'acc-mpesa',
+    name: 'Safaricom M-Pesa',
+    bank: 'M-Pesa',
+    shortCode: 'MPS',
+    senderIds: ['M-PESA', 'MPESA'],
+    type: 'mobile',
+    accountNumber: 'M-PESA',
+    maskedNumber: 'M-Pesa · Safaricom',
+    accent: 'emerald',
+    brandColor: '#16A34A',
+    logoUrl: '/assets/aistudio/images__2__44b668db.png',
+    orderIndex: 4,
+  },
+  {
     id: 'acc-awash',
     name: 'Awash Bank',
     bank: 'Awash Bank',
@@ -129,7 +172,7 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
     accent: 'amber',
     brandColor: '#E67300',
     logoUrl: '/assets/aistudio/images__1__3__de75fa72.jpg',
-    orderIndex: 2,
+    orderIndex: 5,
   },
   {
     id: 'acc-dashen',
@@ -143,7 +186,7 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
     accent: 'cyan',
     brandColor: '#0B2055',
     logoUrl: '/assets/aistudio/images__1__2__b5cc990f.jpg',
-    orderIndex: 3,
+    orderIndex: 6,
   },
   {
     id: 'acc-boa',
@@ -157,7 +200,7 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
     accent: 'gold',
     brandColor: '#E49600',
     logoUrl: '/assets/aistudio/images__1__4__6fad4b0d.jpg',
-    orderIndex: 4,
+    orderIndex: 7,
   },
 ];
 
@@ -182,10 +225,27 @@ class DatabaseService {
     const native = await getNativeSettings();
     const uiPrefs = this.getUiPrefs();
 
-    const sendersArr = (native.senders || 'CBE,127,Telebirr,AwashBank,Dashen,BOA')
+    const baseSenders = (native.senders || 'CBE,127,Telebirr,CBEBirr,eBirr,EBIRR-KAAFI,EBIRR-COOPay,M-PESA,MPESA,AwashBank,Dashen,BOA')
       .split(',')
       .map(s => s.trim())
       .filter(Boolean);
+    const archivedSet = new Set(this.getArchivedBankIds());
+    const walletSendersToEnsure: Array<[string, string]> = [
+      ['acc-cbebirr', 'CBEBirr'],
+      ['acc-ebirr', 'eBirr'],
+      ['acc-ebirr', 'EBIRR-KAAFI'],
+      ['acc-ebirr', 'EBIRR-COOPay'],
+      ['acc-mpesa', 'M-PESA'],
+      ['acc-mpesa', 'MPESA'],
+    ];
+    const sendersLower = new Set(baseSenders.map(s => s.toLowerCase()));
+    const sendersArr = [...baseSenders];
+    for (const [accId, code] of walletSendersToEnsure) {
+      if (!archivedSet.has(accId) && !sendersLower.has(code.toLowerCase())) {
+        sendersArr.push(code);
+        sendersLower.add(code.toLowerCase());
+      }
+    }
 
     const deviceRole: 'owner' | 'agent' = uiPrefs.deviceRole === 'agent' ? 'agent' : 'owner';
     const roleTokens: { owner?: string; agent?: string } = {
@@ -217,6 +277,7 @@ class DatabaseService {
       aiEnabled: uiPrefs.aiEnabled !== false,
       aiAutoParseUnknown: !!uiPrefs.aiAutoParseUnknown,
       aiModel: resolveAllowedAiModel(uiPrefs.aiModel),
+      aiProxyUrl: typeof uiPrefs.aiProxyUrl === 'string' ? uiPrefs.aiProxyUrl.trim() : '',
     };
   }
 
@@ -260,6 +321,7 @@ class DatabaseService {
     if (newSettings.aiEnabled !== undefined) uiPrefs.aiEnabled = newSettings.aiEnabled;
     if (newSettings.aiAutoParseUnknown !== undefined) uiPrefs.aiAutoParseUnknown = newSettings.aiAutoParseUnknown;
     if (newSettings.aiModel !== undefined) uiPrefs.aiModel = resolveAllowedAiModel(newSettings.aiModel);
+    if (newSettings.aiProxyUrl !== undefined) uiPrefs.aiProxyUrl = String(newSettings.aiProxyUrl || '').trim();
     this.saveUiPrefs(uiPrefs);
 
     return this.getSettings();
@@ -1613,8 +1675,19 @@ class DatabaseService {
     const msg = messages.find(m => String(m.id) === String(paymentId));
     if (!msg) return { ok: false, error: 'Message not found' };
 
+    const endpoint = resolveAiApiEndpoint('/api/ai/parse-sms', settings.aiProxyUrl);
+    if (!endpoint.url) {
+      return {
+        ok: false,
+        error:
+          endpoint.reason === 'missing_apk_backend'
+            ? 'Set an AI Backend URL in Settings (your Verify Server or deployed web server) so the Android app can reach /api/ai.'
+            : 'Invalid AI Backend URL in Settings.',
+      };
+    }
+
     try {
-      const resp = await fetch('/api/ai/parse-sms', {
+      const resp = await fetch(endpoint.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -1639,8 +1712,18 @@ class DatabaseService {
 
   public async analyzeRawSmsWithAi(sender: string, message: string): Promise<{ ok: boolean; parsed?: any; error?: string }> {
     const settings = await this.getSettings();
+    const endpoint = resolveAiApiEndpoint('/api/ai/parse-sms', settings.aiProxyUrl);
+    if (!endpoint.url) {
+      return {
+        ok: false,
+        error:
+          endpoint.reason === 'missing_apk_backend'
+            ? 'Set an AI Backend URL in Settings (your Verify Server or deployed web server) so the Android app can reach /api/ai.'
+            : 'Invalid AI Backend URL in Settings.',
+      };
+    }
     try {
-      const resp = await fetch('/api/ai/parse-sms', {
+      const resp = await fetch(endpoint.url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2573,6 +2656,7 @@ class DatabaseService {
         aiEnabled: incomingSettings.aiEnabled ?? currentSettings.aiEnabled,
         aiAutoParseUnknown: incomingSettings.aiAutoParseUnknown ?? currentSettings.aiAutoParseUnknown,
         aiModel: resolveAllowedAiModel(incomingSettings.aiModel || currentSettings.aiModel),
+        aiProxyUrl: incomingSettings.aiProxyUrl ?? currentSettings.aiProxyUrl,
       };
 
       if (incomingSettings.secretKey && String(incomingSettings.secretKey).trim().length > 0) {

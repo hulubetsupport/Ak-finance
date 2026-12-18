@@ -67,6 +67,9 @@ export interface HuluBetOverviewStats {
   syncErrorsCount: number;
   latestTelebirrBalance: number | null;
   latestCbeBalance: number | null;
+  latestCbeBirrBalance: number | null;
+  latestEbirrBalance: number | null;
+  latestMpesaBalance: number | null;
 }
 
 export type HuluBetEndpointPath =
@@ -95,6 +98,46 @@ export function resolveHuluBetEndpointUrl(
   parsed.search = '';
   parsed.hash = '';
   return parsed.toString();
+}
+
+export type AiEndpointPath = '/api/ai/status' | '/api/ai/chat' | '/api/ai/parse-sms';
+
+/**
+ * Resolve AI proxy endpoint URL:
+ * - On Web / Dev Server: returns relative `/api/ai/*` unless `aiProxyUrl` is explicitly set.
+ * - On packaged Android APK (`https://localhost` with no port or `capacitor:`): uses `aiProxyUrl` when configured.
+ */
+export function resolveAiApiEndpoint(
+  endpointPath: AiEndpointPath,
+  aiProxyUrl?: string | null
+): { url: string | null; reason?: 'missing_apk_backend' | 'invalid_url' } {
+  const custom = (aiProxyUrl || '').trim();
+  if (custom) {
+    try {
+      const normalized = /^https?:\/\//i.test(custom) ? custom : `https://${custom}`;
+      const parsed = new URL(normalized);
+      const basePath = parsed.pathname
+        .replace(/\/+(api\/ai\/(status|chat|parse-sms)|webhook\/sms|api\/recent|api\/check)\/?$/i, '')
+        .replace(/\/+$/, '');
+      parsed.pathname = `${basePath}${endpointPath}`;
+      parsed.search = '';
+      parsed.hash = '';
+      return { url: parsed.toString() };
+    } catch {
+      return { url: null, reason: 'invalid_url' };
+    }
+  }
+
+  const isPackagedMobileOrigin =
+    typeof window !== 'undefined' &&
+    (window.location.protocol === 'capacitor:' ||
+      (window.location.hostname === 'localhost' && !window.location.port));
+
+  if (isPackagedMobileOrigin) {
+    return { url: null, reason: 'missing_apk_backend' };
+  }
+
+  return { url: endpointPath };
 }
 
 /**
@@ -157,8 +200,8 @@ export function hasUnresolvedCbeFt(payment: {
 }
 
 /**
- * Determine whether an SMS is eligible for automatic forwarding to HuluBet in Server Sync mode.
- * Rule: Send every Telebirr (127) and CBE SMS, incoming AND outgoing.
+ * Determine whether an SMS is eligible for automatic forwarding to the HuluBet verify server.
+ * Covers Telebirr (127), CBE, CBE Birr, eBirr (KAAFI & COOPay), and M-Pesa Ethiopia, incoming AND outgoing.
  */
 export function isTelebirrOrCbeSms(
   sender: string,
@@ -166,6 +209,7 @@ export function isTelebirrOrCbeSms(
   senderMap?: Record<string, string>
 ): boolean {
   const s = (sender || '').trim().toLowerCase();
+  const sFlat = s.replace(/[^a-z0-9]/g, '');
   const b = (body || '').trim().toLowerCase();
 
   if (
@@ -173,18 +217,37 @@ export function isTelebirrOrCbeSms(
     s.includes('telebirr') ||
     s === 'cbe' ||
     s.includes('commercial bank') ||
+    sFlat.startsWith('cbebirr') ||
+    sFlat.startsWith('ebirr') ||
+    sFlat.startsWith('mpesa') ||
     b.includes('telebirr') ||
     b.includes('commercial bank of ethiopia') ||
     b.includes('mbreciept.cbe.com.et') ||
     b.includes('apps.cbe.com.et') ||
-    b.includes('transactioninfo.ethiotelecom.et')
+    b.includes('transactioninfo.ethiotelecom.et') ||
+    b.includes('cbepay1.cbe.com.et') ||
+    b.includes('cbe birr') ||
+    b.includes('cbebirr') ||
+    b.includes('receipt.ebirr.com') ||
+    b.includes('ebirr') ||
+    b.includes('m-pesabusiness.safaricom.et') ||
+    b.includes('m-pesa') ||
+    b.includes('mpesa')
   ) {
     return true;
   }
 
   const parsed = parseBankSms(sender || 'Bank', body || '', senderMap);
-  return parsed.bank === 'Telebirr' || isCbeBank(parsed.bank);
+  return (
+    parsed.bank === 'Telebirr' ||
+    isCbeBank(parsed.bank) ||
+    parsed.bank === 'CBE Birr' ||
+    parsed.bank === 'eBirr' ||
+    parsed.bank === 'M-Pesa'
+  );
 }
+
+export const isVerifyServerSms = isTelebirrOrCbeSms;
 
 /**
  * Classify `/webhook/sms` HTTP + JSON response according to HuluBet rules:
@@ -395,20 +458,50 @@ export function normalizeRefKey(ref?: string | null): string {
   return (ref || '').trim().toUpperCase();
 }
 
+function normalizeWalletBankLabel(rawBank?: unknown, rawWallet?: unknown): string | undefined {
+  const s = typeof rawBank === 'string' && rawBank.trim() ? rawBank.trim() : typeof rawWallet === 'string' ? rawWallet.trim() : '';
+  if (!s) return undefined;
+  const flat = s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  if (flat === 'cbebirr') return 'CBE Birr';
+  if (flat === 'ebirr' || flat === 'kaafi' || flat === 'coopay') return 'eBirr';
+  if (flat === 'mpesa') return 'M-Pesa';
+  return s;
+}
+
 export function extractRecentArrayFromPayload(payload: unknown): HuluBetNormalizedRecord[] {
   let rawItems: unknown[] = [];
   if (Array.isArray(payload)) {
     rawItems = payload;
   } else if (payload && typeof payload === 'object') {
     const obj = payload as Record<string, unknown>;
-    if (Array.isArray(obj.cbe) || Array.isArray(obj.telebirr)) {
-      const cbeItems = Array.isArray(obj.cbe)
-        ? obj.cbe.map(item => (item && typeof item === 'object' ? { bank: 'CBE', ...(item as Record<string, unknown>) } : item))
-        : [];
-      const tbItems = Array.isArray(obj.telebirr)
-        ? obj.telebirr.map(item => (item && typeof item === 'object' ? { bank: 'Telebirr', ...(item as Record<string, unknown>) } : item))
-        : [];
-      rawItems = [...cbeItems, ...tbItems];
+    const bucketDefs: Array<[string, string | null]> = [
+      ['cbe', 'CBE'],
+      ['telebirr', 'Telebirr'],
+      ['cbebirr', 'CBE Birr'],
+      ['cbe_birr', 'CBE Birr'],
+      ['ebirr', 'eBirr'],
+      ['mpesa', 'M-Pesa'],
+      ['m_pesa', 'M-Pesa'],
+      ['wallets', null],
+    ];
+    const hasBucket = bucketDefs.some(([key]) => Array.isArray(obj[key]));
+    if (hasBucket) {
+      const combined: unknown[] = [];
+      for (const [key, defaultBankName] of bucketDefs) {
+        const list = obj[key];
+        if (Array.isArray(list)) {
+          for (const item of list) {
+            if (item && typeof item === 'object') {
+              const rec = item as Record<string, unknown>;
+              const normalizedBank = normalizeWalletBankLabel(rec.bank, rec.wallet) || defaultBankName || undefined;
+              combined.push(normalizedBank ? { ...rec, bank: normalizedBank } : rec);
+            } else {
+              combined.push(item);
+            }
+          }
+        }
+      }
+      rawItems = combined;
     } else {
       const candidate = obj.items ?? obj.rows ?? obj.transactions ?? obj.records ?? obj.recent ?? obj.data;
       if (Array.isArray(candidate)) {
@@ -434,6 +527,12 @@ export function computeHuluBetOverviewStats(payments: PaymentRecord[]): HuluBetO
   let latestTelebirrTs = -1;
   let latestCbeBalance: number | null = null;
   let latestCbeTs = -1;
+  let latestCbeBirrBalance: number | null = null;
+  let latestCbeBirrTs = -1;
+  let latestEbirrBalance: number | null = null;
+  let latestEbirrTs = -1;
+  let latestMpesaBalance: number | null = null;
+  let latestMpesaTs = -1;
 
   for (const p of payments) {
     if (p.isHidden) continue;
@@ -474,6 +573,15 @@ export function computeHuluBetOverviewStats(payments: PaymentRecord[]): HuluBetO
       } else if (isCbeBank(p.bank) && p.timestamp > latestCbeTs) {
         latestCbeTs = p.timestamp;
         latestCbeBalance = bal;
+      } else if ((bankLower.includes('cbe birr') || bankLower.includes('cbebirr')) && p.timestamp > latestCbeBirrTs) {
+        latestCbeBirrTs = p.timestamp;
+        latestCbeBirrBalance = bal;
+      } else if (bankLower.includes('ebirr') && p.timestamp > latestEbirrTs) {
+        latestEbirrTs = p.timestamp;
+        latestEbirrBalance = bal;
+      } else if ((bankLower.includes('m-pesa') || bankLower.includes('mpesa')) && p.timestamp > latestMpesaTs) {
+        latestMpesaTs = p.timestamp;
+        latestMpesaBalance = bal;
       }
     }
   }
@@ -489,6 +597,9 @@ export function computeHuluBetOverviewStats(payments: PaymentRecord[]): HuluBetO
     syncErrorsCount,
     latestTelebirrBalance,
     latestCbeBalance,
+    latestCbeBirrBalance,
+    latestEbirrBalance,
+    latestMpesaBalance,
   };
 }
 

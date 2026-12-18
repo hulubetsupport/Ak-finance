@@ -31,14 +31,25 @@ public class Sync {
 
     public static boolean senderOk(Context c, String s) {
         if (s == null) return false;
-        String raw = p(c).getString("senders", "CBE,127,AwashBank,Dashen,BOA");
+        String cleanS = s.trim();
+        if (cleanS.isEmpty()) return false;
+        String normS = cleanS.toLowerCase().replaceAll("[^a-z0-9]", "");
+        String raw = p(c).getString(
+            "senders",
+            "CBE,127,Telebirr,CBEBirr,eBirr,EBIRR-KAAFI,EBIRR-COOPay,M-PESA,MPESA,AwashBank,Dashen,BOA"
+        );
         for (String allowed : raw.split(",")) {
             String a = allowed.trim();
-            if (!a.isEmpty() && s.equalsIgnoreCase(a)) {
+            if (a.isEmpty()) continue;
+            if (cleanS.equalsIgnoreCase(a)) {
+                return true;
+            }
+            String normA = a.toLowerCase().replaceAll("[^a-z0-9]", "");
+            if (normA.length() >= 4 && (normS.equals(normA) || normS.startsWith(normA))) {
                 return true;
             }
         }
-        return false;
+        return normS.startsWith("cbebirr") || normS.startsWith("ebirr") || normS.startsWith("mpesa");
     }
 
     public static long saveAndReturnId(Context c, String sender, String body, long ts, String status) {

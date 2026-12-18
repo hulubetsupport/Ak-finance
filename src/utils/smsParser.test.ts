@@ -268,3 +268,74 @@ test('Full regression against all 405 messages in attached real backup JSON', ()
   assert.equal(nonAlertCount, 383);
   assert.equal(alertCount, 22);
 });
+
+test('Real wallet SMS: EBIRR-KAAFI sent 5 ETB (fee, balance, counterparty, Id ref, receiptUrl, 2-digit year)', () => {
+  const sms =
+    'Id: 802979534561, You sent ETB5, Charges:ETB0.05 with VAT:ETB0.01 to BILAL SEID ABDU(931310700) at 18/12/26 13:32:59, Your Balance is ETB15.94.\nhttps://receipt.ebirr.com/kaafimf/OibqKZU6Yd3NvAn+gEpM0A==';
+  const parsed = parseBankSms('EBIRR-KAAFI', sms);
+
+  assert.equal(parsed.bank, 'eBirr');
+  assert.equal(parsed.type, 'sent');
+  assert.equal(parsed.category, 'transfer');
+  assert.equal(parsed.amount, 5);
+  assert.equal(parsed.fee, 0.05);
+  assert.equal(parsed.balance, 15.94);
+  assert.equal(parsed.counterparty, 'BILAL SEID ABDU');
+  assert.equal(parsed.reference, '802979534561');
+  assert.equal(parsed.receiptUrl, 'https://receipt.ebirr.com/kaafimf/OibqKZU6Yd3NvAn+gEpM0A==');
+  assert.equal(new Date(parsed.timestamp).getFullYear(), 2026);
+  assert.equal(new Date(parsed.timestamp).getMonth(), 11);
+  assert.equal(new Date(parsed.timestamp).getDate(), 18);
+});
+
+test('Real wallet SMS: EBIRR-COOPay received ETB2 (Ref, balance, counterparty)', () => {
+  const sms =
+    '[-EBIRR-COOPay-] \n Ref:3033647937 Confirmed. ETB2 Received from BILAL seid abdu (931310700),Date: 18/12/26 11:19:04, your new A/C balance is ETB2\nhttps://receipt.ebirr.com/coopay/RkJl9h47zIzy5zZUtqSbIg';
+  const parsed = parseBankSms('EBIRR-COOPay', sms);
+
+  assert.equal(parsed.bank, 'eBirr');
+  assert.equal(parsed.type, 'received');
+  assert.equal(parsed.category, 'received');
+  assert.equal(parsed.amount, 2);
+  assert.equal(parsed.balance, 2);
+  assert.equal(parsed.counterparty, 'BILAL seid abdu');
+  assert.equal(parsed.reference, '3033647937');
+  assert.equal(parsed.receiptUrl, 'https://receipt.ebirr.com/coopay/RkJl9h47zIzy5zZUtqSbIg');
+  assert.equal(new Date(parsed.timestamp).getFullYear(), 2026);
+});
+
+test('Real wallet SMS: MPESA Amharic sent 400.00 ETB ignores trailing Safaricom promo text', () => {
+  const sms =
+    'ውድ ድርጅት፣ 400.00 ብር ለAbenezer Hailu Chaka 251707***589 በ 18/12/26 በ1:27 PM ላይ ልከዋል። የገንዘብ ዝውውር መለያ ቁጥር ULI83GY8SE ነው። የአገልግሎት ክፍያ 0.00 ብር ነው። አሁን ያልዎት የM-PESA ቀሪ ሒሳብ 100.82 ብር ነው። ደረሰኝዎን በዚህ ያግኙ፡ https://m-pesabusiness.safaricom.et/receipt/ULI83GY8SE በ M-PESA የ 5 ብር እለታዊ 100 ሜ.ባ የኢንተርኔት ጥቅል  ሲገዙ ተጨማሪ 20 ሜ.ባ ያግኙ::  ለመግዛት ማስፈንጠሪያውን ይጫኑ  https://bit.ly/M-PESA-SAFARICOM-ETHIOPIA. የ M-PESA የሂሳብ ቁጥርዎን ከፋይዳ ጋር ለማስተሳሰር ከታች ያለውን ማስፈንጠሪያ ይጠቀሙ ፡፡  https://m-pesabusiness.safaricom.et/nid/login';
+  const parsed = parseBankSms('MPESA', sms);
+
+  assert.equal(parsed.bank, 'M-Pesa');
+  assert.equal(parsed.type, 'sent');
+  assert.equal(parsed.category, 'transfer');
+  assert.equal(parsed.amount, 400.0);
+  assert.equal(parsed.balance, 100.82);
+  assert.equal(parsed.counterparty, 'Abenezer Hailu Chaka');
+  assert.equal(parsed.reference, 'ULI83GY8SE');
+  assert.equal(parsed.receiptUrl, 'https://m-pesabusiness.safaricom.et/receipt/ULI83GY8SE');
+  const dt = new Date(parsed.timestamp);
+  assert.equal(dt.getFullYear(), 2026);
+  assert.equal(dt.getHours(), 13);
+  assert.equal(dt.getMinutes(), 27);
+});
+
+test('Real wallet SMS: CBEBirr Amharic sent 5.00Br. with በደረሰኝ ቁጥር and ቀሪ ሂሳብ', () => {
+  const sms =
+    'ዉድ ደንበኛ  5.00Br. ለ BILAL SEID በቀን 18/12/26 11:14 በደረሰኝ ቁጥር DLI21ZD3IES ልከዋል። አሁን ያሎት ቀሪ ሂሳብ 12.06Br. ነዉ፡፡እናመሰግናለን!';
+  const parsed = parseBankSms('CBEBirr', sms);
+
+  assert.equal(parsed.bank, 'CBE Birr');
+  assert.equal(parsed.type, 'sent');
+  assert.equal(parsed.category, 'transfer');
+  assert.equal(parsed.amount, 5.0);
+  assert.equal(parsed.balance, 12.06);
+  assert.equal(parsed.counterparty, 'BILAL SEID');
+  assert.equal(parsed.reference, 'DLI21ZD3IES');
+  assert.equal(parsed.receiptUrl, 'https://cbepay1.cbe.com.et/aureceipt?TID=DLI21ZD3IES');
+  assert.equal(new Date(parsed.timestamp).getFullYear(), 2026);
+});
+

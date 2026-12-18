@@ -78,6 +78,7 @@ export function computeLedgerSnapshotSignature(params: {
     settings.aiEnabled ? '1' : '0',
     settings.aiAutoParseUnknown ? '1' : '0',
     settings.aiModel,
+    settings.aiProxyUrl || '',
     settings.allowedSenders.join(','),
   ].join('|');
 

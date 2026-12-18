@@ -57,16 +57,17 @@ interface LocalVerifyModalProps {
 const VERIFY_BANKS = [
   'CBE',
   'Telebirr',
+  'CBE Birr',
+  'eBirr',
+  'M-Pesa',
   'Awash Bank',
   'Dashen Bank',
   'Bank of Abyssinia',
   'Zemen Bank',
   'Siinqee Bank',
-  'CBE Birr',
   'Bunna Bank',
   'Wegagen Bank',
   'ZamZam Bank',
-  'eBirr',
 ];
 
 function getUsageBadgeMeta(usage?: HuluBetUsageStatus): { label: string; className: string } | null {
@@ -150,7 +151,17 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
       return { ref: ftMatch[1].toUpperCase(), detectedBank: 'CBE' };
     }
 
-    if (text.length > 35 && (text.includes('ETB') || text.includes('ብር') || text.includes('account') || text.includes('ተቀብለዋል'))) {
+    const mpesaUrlMatch = text.match(/m-pesabusiness\.safaricom\.et\/receipt\/([A-Za-z0-9_-]+)/i);
+    if (mpesaUrlMatch && mpesaUrlMatch[1]) {
+      return { ref: mpesaUrlMatch[1], detectedBank: 'M-Pesa' };
+    }
+
+    const cbeBirrTidMatch = text.match(/cbepay1\.cbe\.com\.et\/aureceipt\?TID=([A-Za-z0-9_-]+)/i);
+    if (cbeBirrTidMatch && cbeBirrTidMatch[1]) {
+      return { ref: cbeBirrTidMatch[1], detectedBank: 'CBE Birr' };
+    }
+
+    if (text.length > 30 && /ETB|Birr|Br\.?|ብር|account|ተቀብለዋል|ልከዋል|Confirmed\./i.test(text)) {
       const parsed = parseBankSms(selectedBank, text);
       if (parsed.reference) {
         return {
@@ -161,7 +172,7 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
       }
     }
 
-    const clean = text.replace(/^(Ref|TXN|FT)[\s:#-]+/i, '').trim();
+    const clean = text.replace(/^(Ref|TXN|FT|Id)[\s:#-]+/i, '').trim();
     return { ref: clean };
   };
 
@@ -479,7 +490,7 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
                 setQueryInput(e.target.value);
                 setSearchTriggered(false);
               }}
-              placeholder="Paste DK06LG3250, FT26294BDL5T, v2-xxxx, receipt URL, or full SMS..."
+              placeholder="Paste ULI83GY8SE, DLI21ZD3IES, 802979534561, FT..., v2-..., receipt URL, or SMS..."
               className="w-full px-3 py-2 rounded-lg border border-slate-200 text-xs font-mono focus:outline-none focus:border-[#0F4C3A]"
             />
           </div>

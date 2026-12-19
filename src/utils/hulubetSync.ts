@@ -69,6 +69,7 @@ export interface HuluBetOverviewStats {
   latestCbeBalance: number | null;
   latestCbeBirrBalance: number | null;
   latestEbirrBalance: number | null;
+  latestCoopayEbirrBalance: number | null;
   latestMpesaBalance: number | null;
 }
 
@@ -219,6 +220,7 @@ export function isTelebirrOrCbeSms(
     s.includes('commercial bank') ||
     sFlat.startsWith('cbebirr') ||
     sFlat.startsWith('ebirr') ||
+    sFlat.startsWith('coopay') ||
     sFlat.startsWith('mpesa') ||
     b.includes('telebirr') ||
     b.includes('commercial bank of ethiopia') ||
@@ -230,6 +232,7 @@ export function isTelebirrOrCbeSms(
     b.includes('cbebirr') ||
     b.includes('receipt.ebirr.com') ||
     b.includes('ebirr') ||
+    b.includes('coopay') ||
     b.includes('m-pesabusiness.safaricom.et') ||
     b.includes('m-pesa') ||
     b.includes('mpesa')
@@ -243,6 +246,7 @@ export function isTelebirrOrCbeSms(
     isCbeBank(parsed.bank) ||
     parsed.bank === 'CBE Birr' ||
     parsed.bank === 'eBirr' ||
+    parsed.bank === 'COOPay eBirr' ||
     parsed.bank === 'M-Pesa'
   );
 }
@@ -458,14 +462,16 @@ export function normalizeRefKey(ref?: string | null): string {
   return (ref || '').trim().toUpperCase();
 }
 
-function normalizeWalletBankLabel(rawBank?: unknown, rawWallet?: unknown): string | undefined {
-  const s = typeof rawBank === 'string' && rawBank.trim() ? rawBank.trim() : typeof rawWallet === 'string' ? rawWallet.trim() : '';
-  if (!s) return undefined;
-  const flat = s.toLowerCase().replace(/[^a-z0-9]/g, '');
-  if (flat === 'cbebirr') return 'CBE Birr';
-  if (flat === 'ebirr' || flat === 'kaafi' || flat === 'coopay') return 'eBirr';
-  if (flat === 'mpesa') return 'M-Pesa';
-  return s;
+function normalizeWalletBankLabel(rawBank?: unknown, rawWallet?: unknown, rawProvider?: unknown): string | undefined {
+  const bFlat = typeof rawBank === 'string' ? rawBank.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  const wFlat = typeof rawWallet === 'string' ? rawWallet.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  const pFlat = typeof rawProvider === 'string' ? rawProvider.toLowerCase().replace(/[^a-z0-9]/g, '') : '';
+  if (!bFlat && !wFlat && !pFlat) return undefined;
+  if (bFlat === 'cbebirr' || wFlat === 'cbebirr') return 'CBE Birr';
+  if (bFlat.includes('coopay') || wFlat.includes('coopay') || pFlat.includes('coopay')) return 'COOPay eBirr';
+  if (bFlat === 'ebirr' || bFlat.includes('kaafi') || wFlat === 'ebirr' || wFlat.includes('kaafi') || pFlat.includes('kaafi')) return 'eBirr';
+  if (bFlat === 'mpesa' || wFlat === 'mpesa') return 'M-Pesa';
+  return typeof rawBank === 'string' && rawBank.trim() ? rawBank.trim() : typeof rawWallet === 'string' ? rawWallet.trim() : undefined;
 }
 
 export function extractRecentArrayFromPayload(payload: unknown): HuluBetNormalizedRecord[] {
@@ -480,6 +486,10 @@ export function extractRecentArrayFromPayload(payload: unknown): HuluBetNormaliz
       ['cbebirr', 'CBE Birr'],
       ['cbe_birr', 'CBE Birr'],
       ['ebirr', 'eBirr'],
+      ['kaafi', 'eBirr'],
+      ['coopay', 'COOPay eBirr'],
+      ['ebirr_coopay', 'COOPay eBirr'],
+      ['ebirrcoopay', 'COOPay eBirr'],
       ['mpesa', 'M-Pesa'],
       ['m_pesa', 'M-Pesa'],
       ['wallets', null],
@@ -493,7 +503,8 @@ export function extractRecentArrayFromPayload(payload: unknown): HuluBetNormaliz
           for (const item of list) {
             if (item && typeof item === 'object') {
               const rec = item as Record<string, unknown>;
-              const normalizedBank = normalizeWalletBankLabel(rec.bank, rec.wallet) || defaultBankName || undefined;
+              const normalizedBank =
+                normalizeWalletBankLabel(rec.bank, rec.wallet, rec.provider) || defaultBankName || undefined;
               combined.push(normalizedBank ? { ...rec, bank: normalizedBank } : rec);
             } else {
               combined.push(item);
@@ -531,6 +542,8 @@ export function computeHuluBetOverviewStats(payments: PaymentRecord[]): HuluBetO
   let latestCbeBirrTs = -1;
   let latestEbirrBalance: number | null = null;
   let latestEbirrTs = -1;
+  let latestCoopayEbirrBalance: number | null = null;
+  let latestCoopayEbirrTs = -1;
   let latestMpesaBalance: number | null = null;
   let latestMpesaTs = -1;
 
@@ -576,6 +589,9 @@ export function computeHuluBetOverviewStats(payments: PaymentRecord[]): HuluBetO
       } else if ((bankLower.includes('cbe birr') || bankLower.includes('cbebirr')) && p.timestamp > latestCbeBirrTs) {
         latestCbeBirrTs = p.timestamp;
         latestCbeBirrBalance = bal;
+      } else if (bankLower.includes('coopay') && p.timestamp > latestCoopayEbirrTs) {
+        latestCoopayEbirrTs = p.timestamp;
+        latestCoopayEbirrBalance = bal;
       } else if (bankLower.includes('ebirr') && p.timestamp > latestEbirrTs) {
         latestEbirrTs = p.timestamp;
         latestEbirrBalance = bal;
@@ -599,6 +615,7 @@ export function computeHuluBetOverviewStats(payments: PaymentRecord[]): HuluBetO
     latestCbeBalance,
     latestCbeBirrBalance,
     latestEbirrBalance,
+    latestCoopayEbirrBalance,
     latestMpesaBalance,
   };
 }

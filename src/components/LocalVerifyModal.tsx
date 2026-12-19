@@ -59,6 +59,7 @@ const VERIFY_BANKS = [
   'Telebirr',
   'CBE Birr',
   'eBirr',
+  'COOPay eBirr',
   'M-Pesa',
   'Awash Bank',
   'Dashen Bank',
@@ -159,6 +160,28 @@ export const LocalVerifyModal: React.FC<LocalVerifyModalProps> = ({
     const cbeBirrTidMatch = text.match(/cbepay1\.cbe\.com\.et\/aureceipt\?TID=([A-Za-z0-9_-]+)/i);
     if (cbeBirrTidMatch && cbeBirrTidMatch[1]) {
       return { ref: cbeBirrTidMatch[1], detectedBank: 'CBE Birr' };
+    }
+
+    if (/receipt\.ebirr\.com\/coopay/i.test(text) || /EBIRR-COOPay/i.test(text)) {
+      const parsed = parseBankSms('COOPayEBIRR', text);
+      if (parsed.reference) {
+        return {
+          ref: parsed.reference,
+          extractedAmount: parsed.amount > 0 ? parsed.amount : undefined,
+          detectedBank: 'COOPay eBirr',
+        };
+      }
+    }
+
+    if (/receipt\.ebirr\.com\/kaafi/i.test(text) || /EBIRR-KAAFI/i.test(text)) {
+      const parsed = parseBankSms('EBIRR-KAAFI', text);
+      if (parsed.reference) {
+        return {
+          ref: parsed.reference,
+          extractedAmount: parsed.amount > 0 ? parsed.amount : undefined,
+          detectedBank: 'eBirr',
+        };
+      }
     }
 
     if (text.length > 30 && /ETB|Birr|Br\.?|ብር|account|ተቀብለዋል|ልከዋል|Confirmed\./i.test(text)) {

@@ -288,12 +288,12 @@ test('Real wallet SMS: EBIRR-KAAFI sent 5 ETB (fee, balance, counterparty, Id re
   assert.equal(new Date(parsed.timestamp).getDate(), 18);
 });
 
-test('Real wallet SMS: EBIRR-COOPay received ETB2 (Ref, balance, counterparty)', () => {
+test('Real wallet SMS: EBIRR-COOPay received ETB2 maps to separate COOPay eBirr wallet', () => {
   const sms =
     '[-EBIRR-COOPay-] \n Ref:3033647937 Confirmed. ETB2 Received from BILAL seid abdu (931310700),Date: 18/12/26 11:19:04, your new A/C balance is ETB2\nhttps://receipt.ebirr.com/coopay/RkJl9h47zIzy5zZUtqSbIg';
-  const parsed = parseBankSms('EBIRR-COOPay', sms);
+  const parsed = parseBankSms('COOPayEBIRR', sms);
 
-  assert.equal(parsed.bank, 'eBirr');
+  assert.equal(parsed.bank, 'COOPay eBirr');
   assert.equal(parsed.type, 'received');
   assert.equal(parsed.category, 'received');
   assert.equal(parsed.amount, 2);
@@ -339,3 +339,110 @@ test('Real wallet SMS: CBEBirr Amharic sent 5.00Br. with በደረሰኝ ቁጥ�
   assert.equal(new Date(parsed.timestamp).getFullYear(), 2026);
 });
 
+test('Real wallet SMS: CBEBirr EN received (even with wrong sender MPESA), AM received (ተልኮሎታል), and EN sent', () => {
+  const enRx = parseBankSms(
+    'MPESA',
+    'Dear aymen, you received 5.00Br. from 251931310700 - BILAL SEID ABEDU on 19/12/26 12:42,Txn ID DLJ41ZHBDFC.Your CBE Birr account balance is 17.06Br. Thank you! For invoice https://cbepay1.cbe.com.et/aureceipt?TID=DLJ41ZHBDFC&PH=251996910607'
+  );
+  assert.equal(enRx.bank, 'CBE Birr');
+  assert.equal(enRx.type, 'received');
+  assert.equal(enRx.amount, 5);
+  assert.equal(enRx.balance, 17.06);
+  assert.equal(enRx.counterparty, 'BILAL SEID ABEDU');
+  assert.equal(enRx.reference, 'DLJ41ZHBDFC');
+
+  const amRx = parseBankSms(
+    'CBEBirr',
+    'ዉድ aymen, 5.00Br. ከ 251931310700 - BILAL SEID ABEDU በቀን 19/12/26 12:18 በደረሰኝ ቁጥር DLJ71ZH84NT ተልኮሎታል። አሁን ያሎት ቀሪ ሂሳብ 17.06Br. ነዉ፡፡እናመሰግናለን!'
+  );
+  assert.equal(amRx.bank, 'CBE Birr');
+  assert.equal(amRx.type, 'received');
+  assert.equal(amRx.amount, 5);
+  assert.equal(amRx.balance, 17.06);
+  assert.equal(amRx.counterparty, 'BILAL SEID ABEDU');
+  assert.equal(amRx.reference, 'DLJ71ZH84NT');
+
+  const enTx = parseBankSms(
+    'CBEBirr',
+    'Dear aymen, you have sent 6.00Br. to BILAL SEID on 19/12/26 13:30,Txn ID DLJ41ZHHOTQ. Your CBE Birr account balance is 11.06Br.Thank you! For invoice https://cbepay1.cbe.com.et/aureceipt?TID=DLJ41ZHHOTQ&PH=251996910607 For your feedback please click the link https://shorturl.at/gy3A0'
+  );
+  assert.equal(enTx.bank, 'CBE Birr');
+  assert.equal(enTx.type, 'sent');
+  assert.equal(enTx.amount, 6);
+  assert.equal(enTx.balance, 11.06);
+  assert.equal(enTx.counterparty, 'BILAL SEID');
+  assert.equal(enTx.reference, 'DLJ41ZHHOTQ');
+});
+
+test('Real wallet SMS: M-Pesa EN received & sent strip English bundle promos cleanly', () => {
+  const enRx = parseBankSms(
+    'MPESA',
+    'Dear Ayemen, you have received 10.00 Birr from Abenezer Hailu Chaka-251707***589 on 19/12/26 at 1:06 PM. Transaction number ULJ23LJJGY. Your current  M-PESA balance is 55.82 Birr. Get extra 20MB when you buy 100MB daily bundle via M-PESA for 5 birr. To buy click https://bit.ly/M-PESA-SAFARICOM-ETHIOPIA Use the below link to harmonize your M-PESA account with Fayda : https://m-pesabusiness.safaricom.et/nid/login'
+  );
+  assert.equal(enRx.bank, 'M-Pesa');
+  assert.equal(enRx.type, 'received');
+  assert.equal(enRx.category, 'received');
+  assert.equal(enRx.amount, 10);
+  assert.equal(enRx.balance, 55.82);
+  assert.equal(enRx.counterparty, 'Abenezer Hailu Chaka');
+  assert.equal(enRx.reference, 'ULJ23LJJGY');
+  assert.equal(enRx.receiptUrl, 'https://m-pesabusiness.safaricom.et/receipt/ULJ23LJJGY');
+
+  const enTx = parseBankSms(
+    'MPESA',
+    'Dear Ayemen, you have sent 10.00 Birr to Abenezer Hailu Chaka 251707***589 on 19/12/26 at 12:46 PM. Transaction number ULJ53LGLX1. Transaction fee 0.00 Birr. Your current  M-PESA balance is 45.82 Birr. Get your receipt here: https://m-pesabusiness.safaricom.et/receipt/ULJ53LGLX1 Get extra 20MB when you buy 100MB daily bundle via M-PESA for 5 birr.'
+  );
+  assert.equal(enTx.bank, 'M-Pesa');
+  assert.equal(enTx.type, 'sent');
+  assert.equal(enTx.category, 'transfer');
+  assert.equal(enTx.amount, 10);
+  assert.equal(enTx.balance, 45.82);
+  assert.equal(enTx.counterparty, 'Abenezer Hailu Chaka');
+  assert.equal(enTx.reference, 'ULJ53LGLX1');
+  assert.equal(enTx.receiptUrl, 'https://m-pesabusiness.safaricom.et/receipt/ULJ53LGLX1');
+});
+
+test('Real wallet SMS: EBIRR-KAAFI sent without "You sent" and COOPay sent stay in separate wallets', () => {
+  const kaafiTx = parseBankSms(
+    'EBIRR',
+    'EBIRR-KAAFI-> Id:802985207773 ETB10,Charges:ETB0 VAT:ETB0 sent to BILAL SEID ABDU(931310700) at 19/12/26 12:23:33, Your balance is ETB5.94. https://receipt.ebirr.com/kaafimf/z_igMnBzph9bGPZu3W3WVQ'
+  );
+  assert.equal(kaafiTx.bank, 'eBirr');
+  assert.equal(kaafiTx.type, 'sent');
+  assert.equal(kaafiTx.amount, 10);
+  assert.equal(kaafiTx.balance, 5.94);
+  assert.equal(kaafiTx.reference, '802985207773');
+  assert.equal(kaafiTx.counterparty, 'BILAL SEID ABDU');
+
+  const coopayTx = parseBankSms(
+    'COOPayEBIRR',
+    'EBIRR-COOPay-> Id: 3036928139, You sent ETB1, Charges:ETB0.01 with VAT:ETB0.00 to BILAL seid abdu(931310700) at 19/12/26 12:25:37, Your Balance is ETB0.99. https://receipt.ebirr.com/coopay/mQipygd9TjY5MA30KdrzOQ'
+  );
+  assert.equal(coopayTx.bank, 'COOPay eBirr');
+  assert.equal(coopayTx.type, 'sent');
+  assert.equal(coopayTx.amount, 1);
+  assert.equal(coopayTx.fee, 0.01);
+  assert.equal(coopayTx.balance, 0.99);
+  assert.equal(coopayTx.reference, '3036928139');
+  assert.equal(coopayTx.counterparty, 'BILAL seid abdu');
+});
+
+test('Afaan Oromo wallet SMS direction phrases parse received vs sent cleanly', () => {
+  const rx = parseBankSms(
+    'CBEBirr',
+    'Kabajamoo aymen, 25.00Br. irraa 251931310700 - BILAL SEID guyyaa 19/12/26 12:42, Txn ID DLJ99AABBCC siif ergame. https://cbepay1.cbe.com.et/aureceipt?TID=DLJ99AABBCC&PH=251996910607'
+  );
+  assert.equal(rx.bank, 'CBE Birr');
+  assert.equal(rx.type, 'received');
+  assert.equal(rx.amount, 25);
+  assert.equal(rx.reference, 'DLJ99AABBCC');
+
+  const tx = parseBankSms(
+    'CBEBirr',
+    'Kabajamoo aymen, 12.00Br. gara BILAL SEID ergitan. Txn ID DLJ88XXYYZZ.'
+  );
+  assert.equal(tx.bank, 'CBE Birr');
+  assert.equal(tx.type, 'sent');
+  assert.equal(tx.amount, 12);
+  assert.equal(tx.reference, 'DLJ88XXYYZZ');
+});

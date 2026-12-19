@@ -911,11 +911,22 @@ export default function App() {
 
                   {hulubetStats.latestEbirrBalance !== null && (
                     <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
-                      <div className="text-[11px] font-medium text-slate-500">Latest eBirr</div>
+                      <div className="text-[11px] font-medium text-slate-500">Latest eBirr (KAAFI)</div>
                       <div className="font-mono text-sm font-bold text-emerald-800 tabular-nums mt-0.5">
                         {settings.hideBalances
                           ? '••••••'
                           : `${hulubetStats.latestEbirrBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB`}
+                      </div>
+                    </div>
+                  )}
+
+                  {hulubetStats.latestCoopayEbirrBalance !== null && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-2.5">
+                      <div className="text-[11px] font-medium text-slate-500">Latest COOPay eBirr</div>
+                      <div className="font-mono text-sm font-bold text-sky-700 tabular-nums mt-0.5">
+                        {settings.hideBalances
+                          ? '••••••'
+                          : `${hulubetStats.latestCoopayEbirrBalance.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ETB`}
                       </div>
                     </div>
                   )}

@@ -61,28 +61,58 @@ const SMS_TEMPLATES = [
       'Dear Customer, a new login to your Abyssinia Mobile Banking was detected on 24/11/2026. If not you, call 8397 immediately.',
   },
   {
-    name: 'eBirr · KAAFI Sent (5 ETB)',
-    sender: 'EBIRR-KAAFI',
+    name: 'eBirr · KAAFI Sent (10 ETB)',
+    sender: 'EBIRR',
     message:
-      'Id: 802979534561, You sent ETB5, Charges:ETB0.05 with VAT:ETB0.01 to BILAL SEID ABDU(931310700) at 18/12/26 13:32:59, Your Balance is ETB15.94.\nhttps://receipt.ebirr.com/kaafimf/OibqKZU6Yd3NvAn+gEpM0A==',
+      'EBIRR-KAAFI-> Id:802985207773 ETB10,Charges:ETB0 VAT:ETB0 sent to BILAL SEID ABDU(931310700) at 19/12/26 12:23:33, Your balance is ETB5.94.\nhttps://receipt.ebirr.com/kaafimf/z_igMnBzph9bGPZu3W3WVQ',
   },
   {
-    name: 'eBirr · COOPay Received (2 ETB)',
-    sender: 'EBIRR-COOPay',
+    name: 'COOPay eBirr · Received (1 ETB)',
+    sender: 'COOPayEBIRR',
     message:
-      '[-EBIRR-COOPay-] \n Ref:3033647937 Confirmed. ETB2 Received from BILAL seid abdu (931310700),Date: 18/12/26 11:19:04, your new A/C balance is ETB2\nhttps://receipt.ebirr.com/coopay/RkJl9h47zIzy5zZUtqSbIg',
+      '[-EBIRR-COOPay-] Ref:3036931924 Confirmed. ETB1 Received from BILAL seid abdu (931310700),Date: 19/12/26 12:26:50, your new A/C balance is ETB1.99\nhttps://receipt.ebirr.com/coopay/xTWXCcJdCVPzxBri_fbUlA',
   },
   {
-    name: 'M-Pesa · Safaricom Sent (400 ETB)',
+    name: 'COOPay eBirr · Sent (1 ETB)',
+    sender: 'COOPayEBIRR',
+    message:
+      'EBIRR-COOPay-> Id: 3036928139, You sent ETB1, Charges:ETB0.01 with VAT:ETB0.00 to BILAL seid abdu(931310700) at 19/12/26 12:25:37, Your Balance is ETB0.99.\nhttps://receipt.ebirr.com/coopay/mQipygd9TjY5MA30KdrzOQ',
+  },
+  {
+    name: 'M-Pesa · English Received (10 ETB)',
     sender: 'MPESA',
     message:
-      'ውድ ድርጅት፣ 400.00 ብር ለAbenezer Hailu Chaka 251707***589 በ 18/12/26 በ1:27 PM ላይ ልከዋል። የገንዘብ ዝውውር መለያ ቁጥር ULI83GY8SE ነው። የአገልግሎት ክፍያ 0.00 ብር ነው። አሁን ያልዎት የM-PESA ቀሪ ሒሳብ 100.82 ብር ነው። ደረሰኝዎን በዚህ ያግኙ፡ https://m-pesabusiness.safaricom.et/receipt/ULI83GY8SE በ M-PESA የ 5 ብር እለታዊ 100 ሜ.ባ የኢንተርኔት ጥቅል ሲገዙ ተጨማሪ 20 ሜ.ባ ያግኙ:: ለመግዛት ማስፈንጠሪያውን ይጫኑ https://bit.ly/M-PESA-SAFARICOM-ETHIOPIA.',
+      'Dear Ayemen, you have received 10.00 Birr from Abenezer Hailu Chaka-251707***589 on 19/12/26 at 1:06 PM. Transaction number ULJ23LJJGY. Your current M-PESA balance is 55.82 Birr. Get extra 20MB when you buy 100MB daily bundle via M-PESA for 5 birr. To buy click https://bit.ly/M-PESA-SAFARICOM-ETHIOPIA Use the below link to harmonize your M-PESA account with Fayda : https://m-pesabusiness.safaricom.et/nid/login',
   },
   {
-    name: 'CBE Birr · Sent (5 ETB)',
+    name: 'M-Pesa · English Sent (10 ETB)',
+    sender: 'MPESA',
+    message:
+      'Dear Ayemen, you have sent 10.00 Birr to Abenezer Hailu Chaka 251707***589 on 19/12/26 at 12:46 PM. Transaction number ULJ53LGLX1. Transaction fee 0.00 Birr. Your current M-PESA balance is 45.82 Birr. Get your receipt here: https://m-pesabusiness.safaricom.et/receipt/ULJ53LGLX1',
+  },
+  {
+    name: 'M-Pesa · Amharic Sent (400 ETB)',
+    sender: 'MPESA',
+    message:
+      'ውድ ድርጅት፣ 400.00 ብር ለAbenezer Hailu Chaka 251707***589 በ 18/12/26 በ1:27 PM ላይ ልከዋል። የገንዘብ ዝውውር መለያ ቁጥር ULI83GY8SE ነው። የአገልግሎት ክፍያ 0.00 ብር ነው። አሁን ያልዎት የM-PESA ቀሪ ሒሳብ 100.82 ብር ነው። ደረሰኝዎን በዚህ ያግኙ፡ https://m-pesabusiness.safaricom.et/receipt/ULI83GY8SE',
+  },
+  {
+    name: 'CBE Birr · English Received (5 ETB)',
     sender: 'CBEBirr',
     message:
-      'ዉድ ደንበኛ  5.00Br. ለ BILAL SEID በቀን 18/12/26 11:14 በደረሰኝ ቁጥር DLI21ZD3IES ልከዋል። አሁን ያሎት ቀሪ ሂሳብ 12.06Br. ነዉ፡፡እናመሰግናለን!',
+      'Dear aymen, you received 5.00Br. from 251931310700 - BILAL SEID ABEDU on 19/12/26 12:42,Txn ID DLJ41ZHBDFC.Your CBE Birr account balance is 17.06Br. Thank you! For invoice https://cbepay1.cbe.com.et/aureceipt?TID=DLJ41ZHBDFC&PH=251996910607',
+  },
+  {
+    name: 'CBE Birr · Amharic Received (5 ETB)',
+    sender: 'CBEBirr',
+    message:
+      'ዉድ aymen, 5.00Br. ከ 251931310700 - BILAL SEID ABEDU በቀን 19/12/26 12:18 በደረሰኝ ቁጥር DLJ71ZH84NT ተልኮሎታል። አሁን ያሎት ቀሪ ሂሳብ 17.06Br. ነዉ፡፡እናመሰግናለን!',
+  },
+  {
+    name: 'CBE Birr · English Sent (6 ETB)',
+    sender: 'CBEBirr',
+    message:
+      'Dear aymen, you have sent 6.00Br. to BILAL SEID on 19/12/26 13:30,Txn ID DLJ41ZHHOTQ. Your CBE Birr account balance is 11.06Br.Thank you! For invoice https://cbepay1.cbe.com.et/aureceipt?TID=DLJ41ZHHOTQ&PH=251996910607',
   },
   {
     name: 'Zemen / Siinqee Sample',
@@ -195,7 +225,7 @@ export const SmsSimulatorModal: React.FC<SmsSimulatorModalProps> = ({
             value={sender}
             onChange={e => setSender(e.target.value)}
             className="w-full px-3 py-2 rounded-xl border border-slate-300 text-xs font-mono text-slate-900 focus:outline-none focus:border-[#0F4C3A]"
-            placeholder="127, CBE, CBEBirr, EBIRR-KAAFI, EBIRR-COOPay, MPESA, AwashBank..."
+            placeholder="127, CBE, CBEBirr, EBIRR, COOPayEBIRR, MPESA, AwashBank..."
           />
         </div>
 
@@ -330,7 +360,7 @@ export const SmsSimulatorModal: React.FC<SmsSimulatorModalProps> = ({
         {settings.mode === 'server' && settings.serverUrl?.trim() && (
           <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3 py-2 text-xs text-emerald-900">
             <span className="font-semibold">HuluBet Server Sync active ({settings.deviceLabel || 'Owner'}):</span>{' '}
-            Telebirr, CBE, CBE Birr, eBirr &amp; M-Pesa SMS forward automatically to <span className="font-mono">/webhook/sms</span> with offline retry protection.
+            Telebirr, CBE, CBE Birr, eBirr (KAAFI), COOPay eBirr &amp; M-Pesa SMS forward automatically to <span className="font-mono">/webhook/sms</span> with offline retry protection.
           </div>
         )}
 

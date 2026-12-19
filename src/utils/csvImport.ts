@@ -286,6 +286,7 @@ const inferSenderFromBank = (bank?: string): string => {
   if (b.includes('abyssinia') || b === 'boa') return 'BOA';
   if (b.includes('zemen')) return 'Zemen';
   if (b.includes('siinqee')) return 'Siinqee';
+  if (b.includes('coopay')) return 'COOPayEBIRR';
   if (b.includes('ebirr')) return 'eBirr';
   if (b.includes('zamzam')) return 'ZamZam';
   if (b.includes('bunna')) return 'Bunna';

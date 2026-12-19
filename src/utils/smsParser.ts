@@ -48,7 +48,10 @@ export const DEFAULT_SENDER_BANK_MAP: Record<string, string> = {
   'SIINQEEBANK': 'Siinqee Bank',
   'EBIRR': 'eBirr',
   'EBIRR-KAAFI': 'eBirr',
-  'EBIRR-COOPAY': 'eBirr',
+  'EBIRR-COOPAY': 'COOPay eBirr',
+  'COOPAYEBIRR': 'COOPay eBirr',
+  'COOPAY EBIRR': 'COOPay eBirr',
+  'COOPAY': 'COOPay eBirr',
   'ZAMZAM': 'ZamZam Bank',
   'ZAMZAMBANK': 'ZamZam Bank',
   'BUNNA': 'Bunna Bank',
@@ -165,14 +168,19 @@ export function buildOfficialReceiptUrl(
 }
 
 /**
- * Strip trailing Safaricom M-Pesa promotional footers and feedback links so promo keywords
- * (e.g. "በ M-PESA የ 5 ብር እለታዊ 100 ሜ.ባ የኢንተርኔት ጥቅል...") never hijack category or amount.
+ * Strip trailing Safaricom M-Pesa promotional footers (Amharic & English) and feedback links
+ * so promo keywords ("daily bundle", "100MB", "5 birr") never hijack category or amount.
  */
 function stripPromoAndFeedbackText(msg: string): string {
   return (msg || '')
     .replace(/በ\s*M-PESA\s*የ[\s\S]*?(?:ሜ\.?\s*ባ|ኢንተርኔት|ጥቅል)[\s\S]*$/i, '')
     .replace(/የ\s*M-PESA\s*የሂሳብ\s*ቁጥርዎን\s*ከፋይዳ[\s\S]*$/i, '')
-    .replace(/for\s+feedback\s*:[\s\S]*$/i, '')
+    .replace(/get\s+extra\s+\d+\s*(?:mb|gb)[\s\S]*$/i, '')
+    .replace(/to\s+buy\s+click\s+https?:\/\/[\s\S]*$/i, '')
+    .replace(/use\s+the\s+below\s+link\s+to\s+harmonize[\s\S]*$/i, '')
+    .replace(/for\s+feedback\s*:?[\s\S]*$/i, '')
+    .replace(/for\s+your\s+feedback[\s\S]*$/i, '')
+    .replace(/for\s+invoice\s+https?:\/\/[\s\S]*$/i, '')
     .trim();
 }
 
@@ -214,6 +222,21 @@ export function convertAmharicNumerals(text: string): string {
 export function determineBank(sender: string, message: string, customMap?: Record<string, string>): string {
   const normSender = (sender || '').trim().toUpperCase();
   const map = { ...DEFAULT_SENDER_BANK_MAP, ...(customMap || {}) };
+  const lowerMsg = (message || '').toLowerCase();
+
+  // 0. Unambiguous wallet receipt URLs / headers win even if a user typed the wrong sender label
+  if (lowerMsg.includes('cbepay1.cbe.com.et') || lowerMsg.includes('cbe birr account') || lowerMsg.includes('cbebirr')) {
+    return 'CBE Birr';
+  }
+  if (lowerMsg.includes('ebirr-coopay') || lowerMsg.includes('receipt.ebirr.com/coopay')) {
+    return 'COOPay eBirr';
+  }
+  if (lowerMsg.includes('ebirr-kaafi') || lowerMsg.includes('receipt.ebirr.com/kaafi')) {
+    return 'eBirr';
+  }
+  if (lowerMsg.includes('m-pesabusiness.safaricom')) {
+    return 'M-Pesa';
+  }
 
   // 1. Exact sender match
   for (const [key, val] of Object.entries(map)) {
@@ -222,8 +245,9 @@ export function determineBank(sender: string, message: string, customMap?: Recor
     }
   }
 
-  // 2. Partial sender match
-  for (const [key, val] of Object.entries(map)) {
+  // 2. Partial sender match (longest key first so COOPAYEBIRR / CBEBIRR win over EBIRR / CBE)
+  const sortedEntries = Object.entries(map).sort((a, b) => b[0].length - a[0].length);
+  for (const [key, val] of sortedEntries) {
     const kUpper = key.trim().toUpperCase();
     if (kUpper.length >= 2 && normSender.includes(kUpper)) {
       return val;
@@ -231,8 +255,7 @@ export function determineBank(sender: string, message: string, customMap?: Recor
   }
 
   // 3. Receipt URL / Body text match
-  const lowerMsg = (message || '').toLowerCase();
-  if (lowerMsg.includes('cbepay1.cbe.com.et') || lowerMsg.includes('cbe birr') || lowerMsg.includes('cbebirr')) {
+  if (lowerMsg.includes('cbe birr') || (/\d\s*br\b/.test(lowerMsg) && lowerMsg.includes('ደረሰኝ ቁጥር'))) {
     return 'CBE Birr';
   }
   if (lowerMsg.includes('ethiotelecom.et') || lowerMsg.includes('telebirr') || lowerMsg.includes('ቴሌብር') || lowerMsg.includes('ethio telecom')) {
@@ -257,7 +280,7 @@ export function determineBank(sender: string, message: string, customMap?: Recor
     return 'Siinqee Bank';
   }
   if (lowerMsg.includes('ebirr.com') || lowerMsg.includes('ebirr')) {
-    return 'eBirr';
+    return lowerMsg.includes('coopay') ? 'COOPay eBirr' : 'eBirr';
   }
   if (lowerMsg.includes('zamzambank.com') || lowerMsg.includes('zamzam') || lowerMsg.includes('ዘምዘም')) {
     return 'ZamZam Bank';
@@ -328,6 +351,7 @@ export const CBE_OUTGOING_PHRASES: readonly string[] = [
 
 export const CBE_INCOMING_PHRASES: readonly string[] = [
   'you have received',
+  'you received',
   'has been credited',
   'a credit transaction',
   'credited with',
@@ -342,7 +366,16 @@ export const CBE_INCOMING_PHRASES: readonly string[] = [
   'ገቢ',
   'ተላልፎልዎታል',
   'ተላልፎልዎታ',
+  'ተልኮሎታል',
+  'ተልኮልዎታል',
+  'ደርሶዎታል',
   'ገቢ ሆኗል',
+  'siif ergame',
+  'fudhatte',
+  'argatte',
+  'argattan',
+  'galmaa\'e',
+  'qaqqabe',
 ];
 
 export const TELEBIRR_OUTGOING_PHRASES: readonly string[] = [
@@ -356,10 +389,17 @@ export const TELEBIRR_OUTGOING_PHRASES: readonly string[] = [
   'you have paid',
   'you have withdrawn',
   'request to withdraw',
+  'ergite',
+  'ergitan',
+  'kaffalte',
+  'kaffaltan',
+  'baase',
 ];
 
 export const TELEBIRR_INCOMING_PHRASES: readonly string[] = [
   'ተቀብለዋል',
+  'ተልኮሎታል',
+  'ደርሶዎታል',
   'ገቢ',
   'you have received',
   'has been credited',
@@ -368,23 +408,28 @@ export const TELEBIRR_INCOMING_PHRASES: readonly string[] = [
 export function determineDirection(cleanMsg: string): PaymentType {
   const lowerMsg = cleanMsg.toLowerCase();
 
+  // Handle Afaan Oromo "siif ergame" (received by you) before matching generic "ergame" (sent)
+  const sanitizedForGeneric = lowerMsg.replace(/siif\s+ergame/g, 'siif_received_marker');
+
   const allOutgoing = [
     ...CBE_OUTGOING_PHRASES,
     ...TELEBIRR_OUTGOING_PHRASES,
     'withdrawn',
     'sent',
     'cash out',
+    'ergame',
   ];
 
   const allIncoming = [
     ...CBE_INCOMING_PHRASES,
     ...TELEBIRR_INCOMING_PHRASES,
     'deposited',
+    'siif_received_marker',
   ];
 
   let earliestOutgoingIndex = -1;
   for (const phrase of allOutgoing) {
-    const idx = lowerMsg.indexOf(phrase.toLowerCase());
+    const idx = sanitizedForGeneric.indexOf(phrase.toLowerCase());
     if (idx !== -1 && (earliestOutgoingIndex === -1 || idx < earliestOutgoingIndex)) {
       earliestOutgoingIndex = idx;
     }
@@ -392,7 +437,7 @@ export function determineDirection(cleanMsg: string): PaymentType {
 
   let earliestIncomingIndex = -1;
   for (const phrase of allIncoming) {
-    const idx = lowerMsg.indexOf(phrase.toLowerCase());
+    const idx = sanitizedForGeneric.indexOf(phrase.toLowerCase());
     if (idx !== -1 && (earliestIncomingIndex === -1 || idx < earliestIncomingIndex)) {
       earliestIncomingIndex = idx;
     }
@@ -462,10 +507,14 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
   let type = determineDirection(cleanMsg);
 
   // 1. EXTRACT RECEIPT URL, V2 CODE, FT NUMBER & MULTI-BANK REFERENCES
+  const coreMsgForUrl = stripPromoAndFeedbackText(cleanMsg);
   let extractedUrl: string | undefined = undefined;
-  const urlMatch = originalMsg.match(/https?:\/\/[^\s"'<>]+/i);
+  const urlMatch = coreMsgForUrl.match(/https?:\/\/[^\s"'<>]+/i);
   if (urlMatch && urlMatch[0]) {
-    extractedUrl = urlMatch[0].replace(/[.,;)\]]+$/, '');
+    const candidateUrl = urlMatch[0].replace(/[.,;)\]]+$/, '');
+    if (!/bit\.ly\/|\/nid\/login|forms\.gle\/|shorturl\.at\//i.test(candidateUrl)) {
+      extractedUrl = candidateUrl;
+    }
   }
 
   // CBE v2 link: https://mbreciept.cbe.com.et/v2-xxxx (case-sensitive)
@@ -567,7 +616,7 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
   const actionAmountMatch =
     coreMsg.match(/(?:received|transferred|debited\s*with|credited\s*with|debit\s*transaction\s*of|credit\s*transaction\s*of|deposited|withdrawn|withdraw|paid|sent)\s*(?:of|with|amount\s*of)?\s*(?:ETB|Birr|Br\.?|ብር)?\s*[-+]?\s*([0-9,]+(?:\.[0-9]+)?\.?)/i) ||
     coreMsg.match(/(?:received|transferred|debited|credited|deposited|withdrawn|withdraw|paid)\s*ETB\s*[-+]?\s*([0-9,]+(?:\.[0-9]+)?\.?)/i) ||
-    coreMsg.match(/(?:ETB|Birr|Br\.?)\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:received|transferred|credited|debited|sent|paid)/i);
+    coreMsg.match(/(?:ETB|Birr|Br\.?)\s*([0-9,]+(?:\.[0-9]+)?)\s*(?:,?\s*(?:Charges?|VAT)\s*:?\s*(?:ETB|Birr|Br\.?)\s*[0-9,.]+)*\s*(?:received|transferred|credited|debited|sent|paid)/i);
 
   if (actionAmountMatch && actionAmountMatch[1]) {
     const rawNumStr = actionAmountMatch[1].replace(/,/g, '').replace(/\.+$/, '');
@@ -596,8 +645,8 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
   // Fallback general ETB/Birr/Br./ብር match (strip balance/fee clauses first so we don't grab balance!)
   if (amount === 0) {
     const scrubbedForMainAmt = coreMsg
-      .replace(/(?:current|available|your(?:\s+new)?)\s*(?:(?:account|a\/c)\s*)?balance[^.;\n]*/gi, '')
-      .replace(/(?:service\s*fee|service\s*charge|charges?|vat|የአገልግሎት\s*ክፍያ)[^.;\n]*/gi, '');
+      .replace(/(?:current|available|your(?:\s+(?:new|cbe\s+birr|m-?pesa))?)\s*(?:(?:account|a\/c)\s*)?balance[^.;\n]*/gi, '')
+      .replace(/(?:service\s*fee|service\s*charge|transaction\s*fee|charges?|vat|የአገልግሎት\s*ክፍያ)\s*:?\s*(?:ETB|Birr|Br\.?|ብር)?\s*[0-9,]+(?:\.[0-9]+)?/gi, '');
     const generalMatch =
       scrubbedForMainAmt.match(/(?:ETB|Birr|Br\.?|ብር)\s*([0-9,]+(?:\.[0-9]+)?)/i) ||
       scrubbedForMainAmt.match(/([0-9,]+(?:\.[0-9]+)?)\s*(?:ETB|Birr|Br\.?|ብር)/i);
@@ -792,7 +841,7 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
 
   if (!counterparty && category !== 'alert') {
     if (type === 'received') {
-      const fromMatch = coreMsg.match(/(?:received\s+from|from|ከ)\s*(?:account\s+[0-9*]+\s+)?([A-Za-z\u1200-\u137F\s.&'-]{2,45}?)(?:\s*\(|\s+(?:an\s+)?amount\b|\s+to\s+|\s+with\s+ref|\s+on\s+\d|\s+at\s+\d|\s+for\b|\s*,|\s+Date:|\s+በቀን|\s+በ\s*\d|\.|$)/i);
+      const fromMatch = coreMsg.match(/(?:received\s+from|from|ከ)\s*(?:account\s+[0-9*]+\s+)?([A-Za-z0-9\u1200-\u137F\s.&'*-]{2,60}?)(?:\s*\(|\s+(?:an\s+)?amount\b|\s+to\s+|\s+with\s+ref|\s+on\s+\d|\s+at\s+\d|\s+for\b|\s*,|\s+Date:|\s+በቀን|\s+በ\s*\d|\.|$)/i);
       if (fromMatch && fromMatch[1]?.trim()) {
         const candidate = fromMatch[1].trim();
         if (!candidate.includes('%') && !/^(?:your|account|bank|x+)/i.test(candidate) && !/^[0-9+*#\s-]+$/.test(candidate)) {
@@ -816,6 +865,20 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
     }
   }
 
+  // Split embedded phone/account prefixes ("251931310700 - BILAL SEID ABEDU") or suffixes ("Abenezer Hailu Chaka-251707***589")
+  let embeddedWalletAccount: string | undefined = undefined;
+  const leadingPhoneMatch = counterparty.match(/^([0-9*+]{6,16})\s*[-–]\s*(.+)$/);
+  if (leadingPhoneMatch) {
+    embeddedWalletAccount = leadingPhoneMatch[1].trim();
+    counterparty = leadingPhoneMatch[2].trim();
+  } else {
+    const trailingPhoneMatch = counterparty.match(/^(.+?)\s*[-–]?\s*((?:\+?251|0[79])[0-9*]{6,14})$/);
+    if (trailingPhoneMatch && /[A-Za-z\u1200-\u137F]/.test(trailingPhoneMatch[1])) {
+      counterparty = trailingPhoneMatch[1].trim();
+      embeddedWalletAccount = trailingPhoneMatch[2].trim();
+    }
+  }
+
   if (category === 'alert' && !counterparty) {
     counterparty = bank === 'Bank of Abyssinia' ? 'BOA Service Alert' : bank && bank !== 'Unknown' ? `${bank} Alert` : 'Bank Notification';
   }
@@ -827,11 +890,11 @@ export function parseBankSms(sender: string, message: string, customMap?: Record
     .trim();
 
   // 6. EXTRACT ACCOUNT NUMBER
-  let accountNumber: string | undefined = undefined;
-  if (type === 'received') {
+  let accountNumber: string | undefined = embeddedWalletAccount;
+  if (!accountNumber && type === 'received') {
     const fromAcc = cleanMsg.match(/from\s+account\s+([0-9*]{4,20})/i);
     if (fromAcc?.[1]) accountNumber = fromAcc[1];
-  } else if (type === 'sent') {
+  } else if (!accountNumber && type === 'sent') {
     const toAcc = cleanMsg.match(/to\s+account\s+([0-9*]{4,20})/i);
     if (toAcc?.[1]) accountNumber = toAcc[1];
   }

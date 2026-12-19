@@ -527,23 +527,66 @@ test('extractRecentArrayFromPayload and computeHuluBetOverviewStats support cbeb
   assert.equal(stats.latestMpesaBalance, 100.82);
 });
 
-test('extractRecentArrayFromPayload merges wallets[] returned alongside cbe[] and telebirr[] by wallets.js', () => {
+test('extractRecentArrayFromPayload merges wallets[] returned alongside cbe[] and telebirr[] by wallets.js and separates COOPay eBirr from KAAFI', () => {
   const recent = extractRecentArrayFromPayload({
     status: 'OK',
     cbe: [{ ref_no: 'FT26331V9Y3K', tx_type: 'Received', amount: '500.00', status: 'Unused' }],
     telebirr: [{ ref_no: 'DKS1S3RDZF', tx_type: 'Received', amount: '200.00', status: 'Used' }],
     wallets: [
       { bank: 'CBEBirr', wallet: 'cbebirr', ref_no: 'DLI21ZD3IES', tx_type: 'Transferred', amount: '5.00', status: 'Sent_Locked' },
-      { bank: 'eBirr', wallet: 'ebirr', provider: 'KAAFI', ref_no: '802979534561', tx_type: 'Transferred', amount: '5.00', status: 'Sent_Locked' },
+      { bank: 'eBirr-KAAFI', wallet: 'kaafi', provider: 'KAAFI', ref_no: '802979534561', tx_type: 'Transferred', amount: '5.00', status: 'Sent_Locked' },
+      { bank: 'eBirr-COOPay', wallet: 'coopay', provider: 'COOPay', ref_no: '3036931924', tx_type: 'Received', amount: '1.00', status: 'Unused' },
       { bank: 'M-Pesa', wallet: 'mpesa', ref_no: 'ULI83GY8SE', tx_type: 'Transferred', amount: '400.00', status: 'Payout_Verified' },
     ],
   });
-  assert.equal(recent.length, 5);
+  assert.equal(recent.length, 6);
   assert.equal(recent[2].bank, 'CBE Birr');
   assert.equal(recent[2].ref, 'DLI21ZD3IES');
   assert.equal(recent[3].bank, 'eBirr');
-  assert.equal(recent[4].bank, 'M-Pesa');
-  assert.equal(recent[4].usage, 'Payout_Verified');
+  assert.equal(recent[4].bank, 'COOPay eBirr');
+  assert.equal(recent[5].bank, 'M-Pesa');
+  assert.equal(recent[5].usage, 'Payout_Verified');
+
+  const stats = computeHuluBetOverviewStats([
+    {
+      id: '21',
+      senderAddress: 'EBIRR',
+      bank: 'eBirr',
+      type: 'received',
+      category: 'received',
+      amount: 10,
+      currency: 'ETB',
+      counterparty: 'BILAL',
+      reference: '802985225049',
+      balance: 15.94,
+      rawMessage: 'kaafi',
+      timestamp: 1000,
+      date: '',
+      syncStatus: 'sent',
+      retryCount: 0,
+      source: 'sms',
+    },
+    {
+      id: '22',
+      senderAddress: 'COOPayEBIRR',
+      bank: 'COOPay eBirr',
+      type: 'received',
+      category: 'received',
+      amount: 1,
+      currency: 'ETB',
+      counterparty: 'BILAL',
+      reference: '3036931924',
+      balance: 1.99,
+      rawMessage: 'coopay',
+      timestamp: 2000,
+      date: '',
+      syncStatus: 'sent',
+      retryCount: 0,
+      source: 'sms',
+    },
+  ]);
+  assert.equal(stats.latestEbirrBalance, 15.94);
+  assert.equal(stats.latestCoopayEbirrBalance, 1.99);
 });
 
 test('resolveAiApiEndpoint resolves relative web routes and custom APK proxy backend URLs cleanly', () => {

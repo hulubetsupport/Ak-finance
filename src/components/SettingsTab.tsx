@@ -48,6 +48,7 @@ const COMMON_BANKS = [
   'Zemen Bank',
   'Siinqee Bank',
   'eBirr',
+  'COOPay eBirr',
   'ZamZam Bank',
   'CBE Birr',
   'Bunna Bank',
@@ -218,7 +219,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
         allowedSenders:
           sendersList.length > 0
             ? sendersList
-            : ['CBE', '127', 'Telebirr', 'CBEBirr', 'eBirr', 'EBIRR-KAAFI', 'EBIRR-COOPay', 'M-PESA', 'MPESA', 'AwashBank', 'Dashen', 'BOA'],
+            : ['CBE', '127', 'Telebirr', 'CBEBirr', 'eBirr', 'EBIRR-KAAFI', 'COOPayEBIRR', 'EBIRR-COOPay', 'M-PESA', 'MPESA', 'AwashBank', 'Dashen', 'BOA'],
         mode: dataToSave.mode,
         retryIntervalSeconds: Number(dataToSave.retryIntervalSeconds) || 15,
         excludeHiddenFromTotal: dataToSave.excludeHiddenFromTotal,
@@ -696,7 +697,7 @@ export const SettingsTab: React.FC<SettingsTabProps> = ({
               placeholder={DEFAULT_HULUBET_SERVER_URL}
             />
             <p className="text-[11px] text-slate-500">
-              Auto-forwards Telebirr, CBE, CBE Birr, eBirr (KAAFI/COOPay) &amp; M-Pesa SMS to <span className="font-mono">/webhook/sms</span>.
+              Auto-forwards Telebirr, CBE, CBE Birr, eBirr (KAAFI), COOPay eBirr &amp; M-Pesa SMS to <span className="font-mono">/webhook/sms</span>.
             </p>
           </div>
 

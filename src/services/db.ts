@@ -134,17 +134,31 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
   },
   {
     id: 'acc-ebirr',
-    name: 'eBirr Mobile Money',
+    name: 'eBirr (KAAFI)',
     bank: 'eBirr',
     shortCode: 'EBR',
-    senderIds: ['eBirr', 'EBIRR', 'EBIRR-KAAFI', 'EBIRR-COOPay'],
+    senderIds: ['eBirr', 'EBIRR', 'EBIRR-KAAFI'],
     type: 'mobile',
-    accountNumber: 'eBirr',
-    maskedNumber: 'eBirr · KAAFI / COOPay',
+    accountNumber: 'EBIRR-KAAFI',
+    maskedNumber: 'eBirr · KAAFI',
     accent: 'emerald',
     brandColor: '#169641',
     logoUrl: '/assets/aistudio/images__4__b528dec8.png',
     orderIndex: 3,
+  },
+  {
+    id: 'acc-coopay-ebirr',
+    name: 'COOPay eBirr',
+    bank: 'COOPay eBirr',
+    shortCode: 'CPE',
+    senderIds: ['COOPayEBIRR', 'EBIRR-COOPay'],
+    type: 'mobile',
+    accountNumber: 'COOPayEBIRR',
+    maskedNumber: 'COOPay · eBirr',
+    accent: 'cyan',
+    brandColor: '#0B7DA8',
+    logoUrl: '/assets/aistudio/20261219_134127_1da26fe1.jpg',
+    orderIndex: 4,
   },
   {
     id: 'acc-mpesa',
@@ -158,7 +172,7 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
     accent: 'emerald',
     brandColor: '#16A34A',
     logoUrl: '/assets/aistudio/images__2__44b668db.png',
-    orderIndex: 4,
+    orderIndex: 5,
   },
   {
     id: 'acc-awash',
@@ -172,7 +186,7 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
     accent: 'amber',
     brandColor: '#E67300',
     logoUrl: '/assets/aistudio/images__1__3__de75fa72.jpg',
-    orderIndex: 5,
+    orderIndex: 6,
   },
   {
     id: 'acc-dashen',
@@ -186,7 +200,7 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
     accent: 'cyan',
     brandColor: '#0B2055',
     logoUrl: '/assets/aistudio/images__1__2__b5cc990f.jpg',
-    orderIndex: 6,
+    orderIndex: 7,
   },
   {
     id: 'acc-boa',
@@ -200,7 +214,7 @@ export const DEFAULT_BANK_ACCOUNTS: Omit<Account, 'balance' | 'receivedThisMonth
     accent: 'gold',
     brandColor: '#E49600',
     logoUrl: '/assets/aistudio/images__1__4__6fad4b0d.jpg',
-    orderIndex: 7,
+    orderIndex: 8,
   },
 ];
 
@@ -225,7 +239,7 @@ class DatabaseService {
     const native = await getNativeSettings();
     const uiPrefs = this.getUiPrefs();
 
-    const baseSenders = (native.senders || 'CBE,127,Telebirr,CBEBirr,eBirr,EBIRR-KAAFI,EBIRR-COOPay,M-PESA,MPESA,AwashBank,Dashen,BOA')
+    const baseSenders = (native.senders || 'CBE,127,Telebirr,CBEBirr,eBirr,EBIRR-KAAFI,COOPayEBIRR,EBIRR-COOPay,M-PESA,MPESA,AwashBank,Dashen,BOA')
       .split(',')
       .map(s => s.trim())
       .filter(Boolean);
@@ -234,7 +248,8 @@ class DatabaseService {
       ['acc-cbebirr', 'CBEBirr'],
       ['acc-ebirr', 'eBirr'],
       ['acc-ebirr', 'EBIRR-KAAFI'],
-      ['acc-ebirr', 'EBIRR-COOPay'],
+      ['acc-coopay-ebirr', 'COOPayEBIRR'],
+      ['acc-coopay-ebirr', 'EBIRR-COOPay'],
       ['acc-mpesa', 'M-PESA'],
       ['acc-mpesa', 'MPESA'],
     ];
